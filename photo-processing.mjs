@@ -3,14 +3,14 @@ import sharp from 'sharp';
 import { fileTypeFromBuffer } from 'file-type';
 import heicConvert from 'heic-convert';
 import heicDecode from 'heic-decode';
+import { sizes, printGeometry } from './print-spec.mjs';
 
 export const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
 export const MAX_PHOTO_PIXELS = 64_000_000;
-export const PRINT_DIMENSIONS = {
-  '9 × 12': [2700, 3600],
-  '12 × 16': [3600, 4800],
-  '18 × 24': [5400, 7200],
-};
+export const PRINT_DIMENSIONS = Object.fromEntries(Object.keys(sizes).map(size => {
+  const { trimWidth, trimHeight } = printGeometry(size);
+  return [size, [trimWidth, trimHeight]];
+}));
 
 export class PhotoError extends Error {
   constructor(message, statusCode = 400, code = 'photo_quality_issue') {
@@ -46,7 +46,7 @@ export async function processPhoto(bytes) {
       throw new PhotoError('This photo is too small. Try a higher-resolution photo.');
     }
     return {
-      original: original.data, processed: processed.data, thumbnail,
+      original: original.data, originalUpload: bytes, processed: processed.data, thumbnail,
       width: original.info.width, height: original.info.height,
       processedWidth: processed.info.width, processedHeight: processed.info.height,
       mimeType: type.mime, fileSize: bytes.length,
@@ -60,12 +60,25 @@ export async function processPhoto(bytes) {
 }
 
 export async function prepareArtwork(bytes) {
-  const metadata = await sharp(bytes).metadata();
-  const width = Math.ceil(Math.max(metadata.width, metadata.height * 3 / 4) / 3) * 3;
-  const height = width * 4 / 3;
-  const master = await sharp(bytes).autoOrient().resize(width, height, {
-    fit: 'contain', background: '#ffffff',
-  }).png().toBuffer();
-  const preview = await sharp(master).resize(600, 800).webp({ quality: 85 }).toBuffer();
-  return { master, preview, width, height };
+  const metadata = await sharp(bytes, { failOn: 'warning' }).metadata();
+  if (!['png', 'jpeg', 'webp'].includes(metadata.format) || (metadata.pages ?? 1) !== 1) {
+    throw new Error('Unsupported generated artwork.');
+  }
+  const { width: sourceWidth, height: sourceHeight } = metadata.autoOrient;
+  const scale = Math.ceil(Math.max(sourceWidth / 3, sourceHeight / 4));
+  const width = 3 * scale;
+  const height = 4 * scale;
+  const left = Math.floor((width - sourceWidth) / 2);
+  const top = Math.floor((height - sourceHeight) / 2);
+  const edges = { left, top, right: width - sourceWidth - left, bottom: height - sourceHeight - top };
+  const image = sharp(bytes, { failOn: 'warning' }).autoOrient().withIccProfile('srgb');
+  if (Object.values(edges).some(Boolean)) image.extend({ ...edges, extendWith: 'copy' });
+  const master = await image.png().toBuffer();
+  const browser = (w, h, quality) => sharp(master).resize(w, h, { fit: 'inside', withoutEnlargement: true })
+    .withIccProfile('srgb').webp({ quality }).toBuffer();
+  const [preview, thumbnail, actual] = await Promise.all([browser(750, 1000, 85), browser(240, 320, 76), sharp(master).metadata()]);
+  return { master, preview, thumbnail, width: actual.width, height: actual.height,
+    mime: `image/${metadata.format}`, hash: createHash('sha256').update(master).digest('hex'),
+    normalizationMethod: Object.values(edges).some(Boolean) ? 'canvas-edge-extension' : 'identity',
+    cropConfiguration: { x: 0, y: 0, width: sourceWidth, height: sourceHeight, ...edges } };
 }

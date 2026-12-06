@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import { db, checked, config, track } from './gallery.mjs';
 import { providerReady, validatePet, validationDecision, generatePetArtwork } from './artwork-provider.mjs';
 import { prepareArtwork } from './photo-processing.mjs';
@@ -52,15 +53,18 @@ async function artworkJob(artwork) {
     providerCompleted = true;
     await settle(artwork.id, result);
     const assets = await prepareArtwork(result.bytes);
-    const base = `${artwork.session_id}/${artwork.id}`;
-    const masterPath = `masters/${base}.png`;
-    const previewPath = `previews/${base}.webp`;
-    checked(await db.storage.from('artworks').upload(masterPath, assets.master, { contentType: 'image/png', upsert: false }));
-    checked(await db.storage.from('artworks').upload(previewPath, assets.preview, { contentType: 'image/webp', upsert: false }));
-    checked(await db.from('artworks').update({ master_storage_path: masterPath, preview_storage_path: previewPath,
-      width_px: assets.width, height_px: assets.height, aspect_ratio: 0.75,
-      generation_cost: artwork.generation_cost + result.cost, generation_status: 'ready', error_message: null,
-      updated_at: new Date().toISOString() }).eq('id', artwork.id));
+    const versionId = randomUUID();
+    const base = `${artwork.id}/${versionId}`;
+    const paths = { master: `${base}/master.png`, originalGenerated: `${base}/generated`,
+      preview: `${base}/preview.webp`, thumbnail: `${base}/thumbnail.webp` };
+    for (const [path, contents, contentType] of [
+      [paths.originalGenerated, result.bytes, assets.mime], [paths.master, assets.master, 'image/png'],
+      [paths.preview, assets.preview, 'image/webp'], [paths.thumbnail, assets.thumbnail, 'image/webp'],
+    ]) checked(await db.storage.from('artworks').upload(path, contents, { contentType, upsert: false }));
+    checked(await db.rpc('complete_print_artwork', { art_uuid: artwork.id, version_uuid: versionId, billed: result.cost,
+      asset: { ...paths, width: assets.width, height: assets.height, mime: 'image/png', profile: 'sRGB',
+        hash: assets.hash, bytes: assets.master.length, assetSizes: { generated: result.bytes.length,
+          master: assets.master.length, preview: assets.preview.length, thumbnail: assets.thumbnail.length }, crop: assets.cropConfiguration, normalization: assets.normalizationMethod } }));
     await track(artwork.session_id, 'preview_generation_completed', artwork.id);
   } catch (error) {
     const rejected = [400,401,403,422,429].includes(error.status);

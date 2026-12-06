@@ -9,7 +9,7 @@ export const EVENTS = new Set(['photo_upload_started','photo_upload_completed','
   'gallery_viewed','artwork_favorited','personalized_artwork_added_to_cart','additional_pet_added']);
 export const DESIGN_IDS = new Set(['oil','character','sketchbook'].flatMap(style => Array.from({ length: 6 }, (_, index) => `${style}-${index}`)));
 export const config = {
-  promptVersion: process.env.ARTWORK_PROMPT_VERSION || 'pet-portrait-v1',
+  promptVersion: process.env.ARTWORK_PROMPT_VERSION || 'pet-portrait-v2',
   model: process.env.IMAGE_GENERATION_MODEL || 'gpt-image-1',
   maxCost: Number(process.env.GENERATION_MAX_COST_USD || 1),
   validationReserve: Number(process.env.VALIDATION_MAX_COST_USD || 0.02),
@@ -99,12 +99,13 @@ export async function track(sessionId, eventName, artworkId = null) {
 export async function gallerySnapshot(session) {
   const pets = checked(await db.from('pets').select('id,name,species,created_at').eq('session_id', session.id).order('created_at'));
   const photos = checked(await db.from('pet_photos').select('id,pet_id,thumbnail_storage_path,validation_status,warnings,error_code,error_message,created_at').eq('session_id', session.id).order('created_at'));
-  const artworks = checked(await db.from('artworks').select('id,pet_id,pet_photo_id,design_id,preview_storage_path,generation_status,error_message,retry_safe,attempts').eq('session_id', session.id).order('created_at'));
+  const artworks = checked(await db.from('artworks').select('id,pet_id,pet_photo_id,design_id,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts').eq('session_id', session.id).order('created_at'));
   const favorites = checked(await db.from('favorites').select('artwork_id').eq('session_id', session.id));
   return {
     pets, activePetId: session.active_pet_id, persistentCart: await getCart(db, session),
     photos: await Promise.all(photos.map(async ({ thumbnail_storage_path, ...photo }) => ({ ...photo, thumbnailUrl: await signed('pet-photos', thumbnail_storage_path) }))),
-    artworks: await Promise.all(artworks.map(async ({ preview_storage_path, ...artwork }) => ({ ...artwork, previewUrl: await signed('artworks', preview_storage_path), favorite: favorites.some(item => item.artwork_id === artwork.id) }))),
+    artworks: await Promise.all(artworks.map(async ({ preview_storage_path, print_source, ...artwork }) => ({ ...artwork, artworkVersionId: print_source?.versionId ?? null,
+      previewUrl: await signed('artworks', preview_storage_path), thumbnailUrl: await signed('artworks', print_source?.thumbnail), favorite: favorites.some(item => item.artwork_id === artwork.id) }))),
   };
 }
 
@@ -120,10 +121,10 @@ export async function uploadPhoto(session, bytes, name) {
     photo.validation_status = 'processing';
   }
   if (photo.validation_status !== 'processing') return photo;
-  const base = `${session.id}/${photo.id}`;
-  const paths = { original_storage_path: `originals/${base}.jpg`, processed_storage_path: `processed/${base}.jpg`, thumbnail_storage_path: `thumbnails/${base}.webp` };
+  const base = `${photo.pet_id}/${photo.id}`;
+  const paths = { original_storage_path: `${base}/original`, processed_storage_path: `${base}/processed.jpg`, thumbnail_storage_path: `${base}/thumbnail.webp` };
   try {
-    for (const [field, contents, mime] of [['original_storage_path', processed.original, 'image/jpeg'], ['processed_storage_path', processed.processed, 'image/jpeg'], ['thumbnail_storage_path', processed.thumbnail, 'image/webp']]) {
+    for (const [field, contents, mime] of [['original_storage_path', processed.originalUpload, processed.mimeType], ['processed_storage_path', processed.processed, 'image/jpeg'], ['thumbnail_storage_path', processed.thumbnail, 'image/webp']]) {
       const result = await db.storage.from('pet-photos').upload(paths[field], contents, { contentType: mime, upsert: false });
       if (result.error && !/already exists|duplicate/i.test(result.error.message)) checked(result);
     }

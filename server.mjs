@@ -9,6 +9,8 @@ import { db, checked, guestSession, handleGalleryRequest, rateLimit } from './ga
 import { snapshotCheckout, stripeLineItems, expireCartCheckout } from './cart.mjs';
 import { startGalleryWorker } from './gallery-worker.mjs';
 import { PhotoError } from './photo-processing.mjs';
+import { startPrintWorker } from './fulfillment.mjs';
+import { handlePrintAdmin } from './print-admin.mjs';
 
 const projectDir = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4242);
@@ -143,9 +145,15 @@ async function getCheckoutSession(request, requestUrl, response) {
 async function recordPaidSession(event, session) {
   if (session.metadata?.storefront !== 'goodcompanyart') return;
   if (db && session.metadata?.gallery_order_id) {
-    checked(await db.rpc('record_gallery_payment', { order_uuid: session.metadata.gallery_order_id,
+    // Checkout signs the address as part of the verified webhook payload.
+    const shipping = session.collected_information?.shipping_details || session.shipping_details;
+    const address = shipping?.address;
+    checked(await db.rpc('record_print_payment', { order_uuid: session.metadata.gallery_order_id,
       checkout_id: session.id, total_cents: session.amount_total,
-      merchandise_cents: session.amount_subtotal, currency_code: session.currency }));
+      merchandise_cents: session.amount_subtotal, currency_code: session.currency, stripe_live: session.livemode === true,
+      shipping: address ? { name: shipping.name, street1: address.line1, street2: address.line2,
+        city: address.city, state: address.state, zipcode: address.postal_code, country: address.country } : null }));
+    return;
   }
   await mkdir(path.dirname(eventLogPath), { recursive: true });
   const previous = await readFile(eventLogPath, 'utf8').catch(() => '');
@@ -196,6 +204,7 @@ async function handleWebhook(request, response) {
 async function handleRequest(request, response) {
   const requestUrl = new URL(request.url || '/', appOrigin);
   if (await handleGalleryRequest(request, response, requestUrl, { readBody, sendJson })) return;
+  if (await handlePrintAdmin(request, response, requestUrl, { readBody, sendJson })) return;
   if (request.method === 'GET' && requestUrl.pathname === '/api/health') {
     return sendJson(response, 200, {
       status: 'ok',
@@ -216,7 +225,7 @@ async function handleRequest(request, response) {
     return handleWebhook(request, response);
   }
   const staticAssets = { '/stripe-client.js': 'stripe-client.js', '/gallery-client.js': 'gallery-client.js', '/gallery.css': 'gallery.css',
-    '/lucide.js': 'node_modules/lucide/dist/umd/lucide.min.js',
+    '/print-admin.js': 'print-admin.js', '/product-catalog.js': 'product-catalog.js', '/lucide.js': 'node_modules/lucide/dist/umd/lucide.min.js',
     '/heic2any.js': 'node_modules/heic2any/dist/heic2any.min.js' };
   if (request.method === 'GET' && Object.hasOwn(staticAssets, requestUrl.pathname)) {
     const script = await readFile(path.join(projectDir, staticAssets[requestUrl.pathname]));
@@ -227,8 +236,8 @@ async function handleRequest(request, response) {
     });
     return response.end(script);
   }
-  if (request.method === 'GET' && ['/', '/index.html'].includes(requestUrl.pathname)) {
-    const html = await readFile(path.join(projectDir, 'index.html'));
+  if (request.method === 'GET' && ['/', '/index.html', '/admin/print'].includes(requestUrl.pathname)) {
+    const html = await readFile(path.join(projectDir, requestUrl.pathname === '/admin/print' ? 'print-admin.html' : 'index.html'));
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
@@ -253,4 +262,5 @@ createServer((request, response) => {
   console.info(`Goodcompany server listening on http://${host}:${port}`);
   if (!stripe) console.info('Stripe secret key is missing; checkout requests will be disabled.');
   if (process.env.GALLERY_WORKER_ENABLED !== 'false') startGalleryWorker();
+  if (process.env.PRINT_WORKER_ENABLED === 'true') startPrintWorker();
 });

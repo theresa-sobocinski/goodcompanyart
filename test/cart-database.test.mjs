@@ -54,13 +54,14 @@ test('persistent carts: real PostgreSQL source of truth and protected snapshots'
       create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text,name text,metadata jsonb,updated_at timestamptz,unique(bucket_id,name));
       grant usage on schema storage to service_role; grant all on storage.objects to service_role;`);
     const migrations = (await readdir(migrationDirectory)).sort();
-    for (const name of migrations.filter(name => !name.includes('0005_'))) {
+    for (const name of migrations.filter(name => name < '202612050005')) {
       await pg.exec((await readFile(new URL(name, migrationDirectory), 'utf8')).replace('create extension if not exists pgcrypto;', ''));
     }
     const legacy = await owner(pg, 'legacy');
     const legacyArt = await artwork(pg, legacy);
     await pg.query('update guest_sessions set cart=$1 where id=$2', [JSON.stringify([selection(legacyArt, { quantity: 2 })]), legacy.id]);
     await pg.exec(await readFile(new URL('202612050005_persistent_carts.sql', migrationDirectory), 'utf8'));
+    await pg.exec(await readFile(new URL('202612050006_print_pipeline.sql', migrationDirectory), 'utf8'));
     const db = adapter(pg);
 
     await t.test('migration applies and preserves exact legacy artwork; seeds 24 variants', async () => {
@@ -483,6 +484,46 @@ test('persistent carts: real PostgreSQL source of truth and protected snapshots'
       assert.equal(empty.items.length, 0);
       await assert.rejects(snapshotCheckout(db, s, { revision: empty.revision, mutationId: randomUUID() }), error => error.code === 'cart_empty');
       await assert.rejects(pg.query('select record_gallery_payment($1,$2,$3)', [order.id, 'cs_test_single', order.amountCents + 1]), /payment_mismatch/);
+    });
+
+    await t.test('verified payment enqueues each artwork once and repeat purchases serialize compatible preparation', async () => {
+      const s = await owner(pg, 'print-payment');
+      const first = await artwork(pg, s);
+      const second = await artwork(pg, s, 'oil-1', first.photo);
+      let cart = await add(db, s, await getCart(db, s), selection(first));
+      cart = await add(db, s, cart, selection(second, { size: '18 × 24' }));
+      const buy = async (c, suffix) => {
+        const order = await snapshotCheckout(db, s, { revision: c.revision, mutationId: randomUUID() });
+        const checkout = 'cs_test_print' + suffix;
+        await pg.query('update gallery_orders set stripe_session_id=$2 where id=$1', [order.id, checkout]);
+        const args = [order.id, checkout, order.amountCents, order.totalCents, 'usd',
+          JSON.stringify({ name: 'Test Buyer', zipcode: '95113', country: 'US' }), false];
+        await assert.rejects(pg.query('select record_print_payment($1,$2,$3,$4,$5,$6,$7)',
+          [order.id, checkout, 1, 1, 'usd', args[5], false]), /payment_mismatch/);
+        for (let attempt = 0; attempt < 2; attempt++) await pg.query('select record_print_payment($1,$2,$3,$4,$5,$6,$7)', args);
+        return order;
+      };
+      const one = await buy(cart, 'One');
+      const again = await add(db, s, await getCart(db, s), selection(first, { frame: 'black' }));
+      const two = await buy(again, 'Two');
+      const jobs = (await pg.query('select * from print_preparation_jobs where order_id in ($1,$2)', [one.id, two.id])).rows;
+      assert.equal(jobs.length, 3);
+      assert.equal(new Set(jobs.map(job => job.artwork_version_id)).size, 2);
+      assert.equal(new Set(jobs.map(job => job.cache_group)).size, 2);
+      assert.equal((await pg.query("select count(*)::int n from print_fulfillment_audit where action='paid_jobs_queued' and order_id=$1", [one.id])).rows[0].n, 1);
+      const claims = [];
+      for (let attempt = 0; attempt < 3; attempt++) claims.push(...(await pg.query('select * from claim_print_job()')).rows);
+      assert.equal(claims.length, 2);
+      assert.equal(new Set(claims.map(job => job.cache_group)).size, 2);
+      assert.equal((await pg.query("select * from claim_print_fulfillment('test')")).rows.length, 0);
+      const claimed = claims[0];
+      await pg.query("update print_preparation_jobs set status='held',error_message='artwork_asset_missing' where id=$1", [claimed.id]);
+      await pg.query("select print_admin_action($1,$2,'operator','retry','Original storage was restored')", [claimed.order_id, claimed.id]);
+      assert.equal((await pg.query('select status from print_preparation_jobs where id=$1', [claimed.id])).rows[0].status, 'queued');
+      await pg.exec('set role anon');
+      await assert.rejects(pg.query('select * from print_files'), /permission denied/);
+      await assert.rejects(pg.query('select * from claim_print_job()'), /permission denied/);
+      await pg.exec('reset role');
     });
 
     await t.test('late payment follows merged and consolidated snapshot line IDs, preserving later additions', async () => {

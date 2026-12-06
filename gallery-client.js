@@ -305,7 +305,7 @@
   }
   function galleryView() {
     const list = products.filter(product => !favoriteOnly || currentArtwork(product.id)?.favorite);
-    return `<section class="section"><div class="crumb"><button class="link" data-home>Home</button> / My Gallery</div><h1 class="shop-title">${esc(state.pet?.name ? `${state.pet.name}'s gallery` : 'My Gallery')}</h1>${state.pet ? controls() : '<button class="primary" data-upload>Upload your pet</button>'}${state.pet ? `<div class="tabs"><button data-gallery-filter="all" aria-pressed="${!favoriteOnly}">All designs</button><button data-gallery-filter="favorites" aria-pressed="${favoriteOnly}">Favorites</button></div><div class="gallery-grid">${list.map(product => { const artwork = currentArtwork(product.id); return `<article class="gallery-item">${originalStage(product)}<div class="captionline">${esc(product.name)}</div><div class="small">${esc(product.cat)}</div><p class="gallery-status" role="status">${esc(artworkStatus(product.id))}</p><div class="gallery-actions">${generationButton(product.id)}${artwork?.generation_status === 'ready' ? favoriteButton(artwork) : ''}</div></article>`; }).join('')}</div>` : ''}</section>`;
+    return `<section class="section"><div class="crumb"><button class="link" data-home>Home</button> / My Gallery</div><h1 class="shop-title">${esc(state.pet?.name ? `${state.pet.name}'s gallery` : 'My Gallery')}</h1>${state.pet ? controls() : '<button class="primary" data-upload>Upload your pet</button>'}${state.pet ? `<div class="tabs"><button data-gallery-filter="all" aria-pressed="${!favoriteOnly}">All designs</button><button data-gallery-filter="favorites" aria-pressed="${favoriteOnly}">Favorites</button></div><div class="gallery-grid">${list.map(product => { const artwork = currentArtwork(product.id); return `<article class="gallery-item">${artwork?.thumbnailUrl ? originalStage(product, { ...state.pet, art: { [product.id]: artwork.thumbnailUrl } }) : originalStage(product)}<div class="captionline">${esc(product.name)}</div><div class="small">${esc(product.cat)}</div><p class="gallery-status" role="status">${esc(artworkStatus(product.id))}</p><div class="gallery-actions">${generationButton(product.id)}${artwork?.generation_status === 'ready' ? favoriteButton(artwork) : ''}</div></article>`; }).join('')}</div>` : ''}</section>`;
   }
   render = function () {
     if (state.page === 'gallery') { $('#app').innerHTML = galleryView(); $('.gallery-controls')?.insertAdjacentHTML('afterend', photoNotice()); renderCart(); }
@@ -381,7 +381,7 @@
     if (existing && existing.qty >= 99) return toast('You can add up to 99 of each print.');
     addBusy = true;
     try {
-      const task = enqueue({ type: 'add', item: { artworkId: artwork.id, size: state.size, frame: state.frame, quantity: 1, digitalAddon: false },
+      const task = enqueue({ type: 'add', item: { artworkId: artwork.id, ...(artwork.artworkVersionId ? { artworkVersionId: artwork.artworkVersionId } : {}), size: state.size, frame: state.frame, quantity: 1, digitalAddon: false },
         preview: { id: `pending-${crypto.randomUUID()}`, productId: state.current.id, petId: state.pet.id, photoId: artwork.pet_photo_id,
           petName: state.pet.name, previewUrl: artwork.previewUrl, available: true } });
       open('cart');

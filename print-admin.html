@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Goodcompany print review</title>
+<style>
+  body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#242623;background:#faf9f6}
+  form,section,article{margin:1rem 0;padding:1rem;background:white;border:1px solid #d7d6cf;border-radius:8px}
+  input,button{font:inherit;margin:.25rem;padding:.45rem;max-width:95%}
+  label{display:block}
+  a{margin-right:1rem;display:inline-block}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere}
+  figure{position:relative;display:inline-block;width:min(70vw,300px);margin:1rem 0}
+  figure img{display:block;width:100%;aspect-ratio:3/4}
+  .guide{position:absolute;pointer-events:none;border:2px dashed gold;box-shadow:0 0 0 1px #111}
+  .visible{border-color:cyan}
+</style>
+<script src="/print-admin.js" defer></script>
+</head>
+<body>
+<h1>Print review</h1>
+<form id="signin">
+  <label>Admin access token <input id="token" type="password" required autocomplete="off"></label>
+  <button>Connect</button>
+</form>
+<form id="lookup" hidden>
+  <label>Order ID <input id="order" required></label><button>Open order</button>
+</form>
+<p role="status" id="status"></p>
+<div id="list"></div>
+<div id="details"></div>
+</body>
+</html>

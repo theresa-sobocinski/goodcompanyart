@@ -84,19 +84,9 @@ Defaults: 10 photos per guest, 6 new previews per guest/day, 12 lifetime preview
 
 SDK automatic retries are disabled. Explicit rejected/pre-provider generation failures permit one customer retry without reuploading; ambiguous timeouts/interrupted jobs require operator reconciliation to avoid double billing. A job interrupted for over 20 minutes becomes failed, never silently regenerated. Review the provider dashboard and `cost_reservations` before resolving uncertain jobs. Monitor worker health, oldest queued job, failed validation, reserved/spent costs, and storage usage. Schedule retention/cleanup appropriate to your published policy; retain purchased assets and orders, and remove abandoned partial uploads only after checking their database status.
 
-## Artelo Fulfillment Gate
+## Artwork and print fulfillment
 
-The repository has no automated Artelo API integration; the existing verified-webhook/manual fulfillment workflow is retained. Gallery orders now also persist in Postgres, idempotently marked paid only by verified Stripe webhooks. Make sure webhook delivery is configured before taking orders.
-
-Generated masters are contained on a 3:4 canvas without stretching or clipping facial features; storefront previews are separate 600 × 800 WebP files. Do not send storefront mockups, framed images or thumbnails to a supplier. The image provider currently generates preview-scale masters, not true print-resolution masters. A paid order needs an approved high-resolution source/upscaling workflow and human composition review before fulfillment.
-
-After confirming Artelo's actual requirements, set `ARTELO_FILE_REQUIREMENTS_JSON` with `approved`, `mime_type`, `color_space`, `ppi`, `max_file_bytes`, `max_width_px`, and `max_height_px`. The current preparer supports verified JPEG/sRGB/300 PPI requirements; it fails closed for other specifications or insufficient resolution. Do not mark requirements approved without supplier confirmation.
-
-```sh
-node fulfillment.mjs <paid-order-uuid> <artwork-uuid> '12 × 16' /path/to/approved-3x4-master.png
-```
-
-This server-side/operator-only command checks payment and purchased artwork/size, creates a private separate fulfillment file, and never modifies the generated master. If an order includes multiple versions of the same artwork and size, append the purchased order-line UUID after the source path to select the exact version; ambiguous requests fail closed. Assets and filenames are version-specific. Required outputs are 2700 × 3600, 3600 × 4800, and 5400 × 7200 px. Files remain `requires_artelo_review` until the operator verifies content, bleed/framing, paper/product compatibility and supplier acceptance. Automatic high-resolution generation/upscaling and Artelo order submission are not enabled.
+See [Print pipeline operations](docs/print-pipeline.md) for the migration, worker and admin setup, Artelo integration, fulfillment review, and physical QA checklist.
 
 ## Analytics And Tests
 

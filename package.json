@@ -7,6 +7,7 @@
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
     "worker": "node gallery-worker.mjs",
+    "worker:print": "node fulfillment.mjs",
     "test": "node --test test/*.test.mjs",
     "test:browser": "playwright test",
     "test:heic": "node --test test/heic.test.mjs"

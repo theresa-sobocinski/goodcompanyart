@@ -64,7 +64,7 @@ export async function generatePetArtwork(bytes, designId, model) {
   const result = await openai.images.edit({
     model, image: await toFile(bytes, 'pet.jpg', { type: 'image/jpeg' }),
     prompt: `Create ${styles[style]}, ${compositions[Number(variant)]}. Preserve the exact pet identity, facial features, coat markings and colors from the source. One pet only. Compose for a 3:4 portrait artwork, centered, with all important facial features and ears safely inside the central 80 percent. Use a plain artwork background. Output only the flat artwork: absolutely no frames, mats, wall backgrounds, room scenes, shadows, mockups, text, logos or watermarks.`,
-    size: '1024x1536', quality: 'low', n: 1,
+    size: '1024x1536', quality: 'high', n: 1,
   });
   if (!result.usage || !result.data?.[0]?.b64_json) throw new Error('Image or usage was not returned.');
   const details = result.usage.input_tokens_details;
