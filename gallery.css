@@ -1,0 +1,48 @@
+.gallery-controls{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:24px 0}
+/* Protect the initial inline render while the persistent-cart script downloads. */
+html:not([data-cart-initialized]) #bag{font-size:0}
+html:not([data-cart-initialized]) #bag::after{content:"Bag (loading…)";font-size:12px}
+html:not([data-cart-initialized]) #cartItems>*{display:none}
+html:not([data-cart-initialized]) #cartItems::before{content:"Loading your bag…"}
+html:not([data-cart-initialized]) #cartBottom{display:none}
+.cart-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
+.cart-options label{display:grid;gap:4px;min-width:0;font-size:12px;color:var(--muted)}
+.cart-options select{width:100%;min-width:0;min-height:40px;border:1px solid var(--line);padding:6px;background:white;color:var(--ink)}
+.cartitem>div{min-width:0}
+.cartitem .row{gap:8px;flex-wrap:wrap}
+.cartitem .qty{flex-wrap:wrap;gap:8px}
+.cartitem .qty button{min-width:32px;min-height:40px}
+.cart-preview-missing{display:grid;place-items:center;min-height:100px;background:#eeeae3;padding:8px;text-align:center;font-size:12px;color:var(--muted)}
+.cart-loading{padding:24px 0;color:var(--muted)}
+.cart-unavailable,.cart-notices{font-size:13px;color:#785d16;overflow-wrap:anywhere}
+#goCheckout:disabled{opacity:.55;cursor:wait}
+.gallery-controls select{min-width:150px;padding:10px;border:1px solid var(--line);background:white}
+.gallery-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+.gallery-item{min-width:0}
+.gallery-item .primary,.gallery-item .outline{max-width:100%;white-space:normal}
+.gallery-item .stage{aspect-ratio:3/4}
+.gallery-status{min-height:40px;margin:10px 0;color:var(--muted);font-size:13px}
+.gallery-actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.gallery-actions button{min-height:44px}
+.gallery-favorite{width:44px;height:44px;display:grid;place-items:center;border:1px solid var(--line)}
+.gallery-favorite svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6}
+.gallery-favorite[aria-pressed="true"] svg{fill:#d04444;stroke:#d04444}
+.upload-guidance{padding-left:18px;line-height:1.8;color:var(--muted);font-size:13px}
+.upload-photo-actions{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+.upload-status{min-height:24px;margin:12px 0;font-size:13px}
+.upload-warning{color:#785d16;font-size:13px}
+.upload-camera{display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:44px}
+.upload-camera svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5}
+.upload-modal .upload-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.upload-modal .upload-grid>div{min-width:0}
+.upload-modal .drop{min-height:240px;overflow:hidden;width:100%}
+.upload-modal .drop img{max-width:100%;max-height:330px;object-fit:contain}
+.upload-modal .drop strong{overflow-wrap:anywhere}
+.upload-modal .field{width:100%}
+.upload-modal h2{font-size:28px}
+.upload-modal{max-height:90dvh;overflow:auto}
+.upload-modal .error{overflow-wrap:anywhere}
+header .right [data-gallery]{display:inline-flex;align-items:center;gap:6px}
+header .right [data-gallery] svg{width:18px;height:18px}
+@media(max-width:700px){header .right [data-gallery] span{display:none}}
+@media(max-width:700px){.gallery-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.gallery-controls{gap:12px}.gallery-controls select{max-width:100%}.gallery-actions{gap:8px}.gallery-actions .primary{padding:12px}.upload-modal .upload-grid{grid-template-columns:minmax(0,1fr)}.right{gap:16px}}
