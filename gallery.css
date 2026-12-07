@@ -132,3 +132,61 @@ header .right [data-gallery] svg{width:18px;height:18px}
 .gc-companion .outline{width:100%;margin-top:8px}
 .gc-companion .gallery-set-choice{margin-top:8px}
 @media(max-width:700px){.gc-reassurance{gap:8px;padding:14px 12px}.gc-reassurance>div{flex-direction:column;gap:5px;font-size:11px;line-height:1.35}.gc-reassurance svg{width:20px;height:20px}.gc-set-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.gc-gallery-merch .gc-set-grid{grid-template-columns:1fr}.gc-set-art{padding:12px}}
+
+/* Editorial collection layout: large designs, then a horizontal set feature. */
+.gc-collection-page .crumb{font-size:13px;margin-bottom:22px}
+.gc-collection-page .crumb .link{font-size:inherit;color:inherit}
+.gc-collection-page .shop-title{margin-bottom:16px}
+.gc-collection-page .shop-title+div{font-size:16px;line-height:1.5;color:var(--muted);max-width:800px}
+.gc-collection-grid{gap:clamp(12px,1.8vw,28px)}
+.gc-design-card .captionline{align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-top:15px;font-weight:400}
+.gc-design-card .captionline strong{font-size:clamp(17px,1.5vw,23px);font-weight:600;letter-spacing:-.025em}
+.gc-design-card .gc-design-price{font-size:12px;color:var(--muted)}
+.gc-design-action{font-size:15px;line-height:1.5;color:var(--muted);margin-top:4px}
+.gc-design-card button:hover .gc-design-action,.gc-design-card button:focus-visible .gc-design-action{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.gc-collection-grid .gc-design-card .stage{aspect-ratio:3/4;padding:9%;border-radius:0;background:linear-gradient(138deg,#f2f0eb,#e7e4de)}
+.gc-collection-grid .gc-design-card .frame{width:95%;max-height:100%;padding:clamp(4px,.7vw,10px)}
+.gc-collection-grid .gc-design-card .mat{padding:5%}
+.gc-collection-set{padding:36px 0;margin:36px 0 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.gc-collection-set .gc-set-feature{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,3.5vw,64px);align-items:center}
+.gc-gallery-merch .gc-set-card{min-width:0}
+.gc-set-visual,.gc-builder-room{margin:0;min-width:0}
+.gc-set-visual figcaption,.gc-builder-room figcaption{margin:8px 0 0;color:var(--muted);font-size:11px}
+.gc-set-copy{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0}
+.gc-set-copy .gc-eyebrow{font-size:11px;letter-spacing:.12em;font-weight:600;color:var(--muted);margin:0}
+.gc-set-copy h2,.gc-set-copy h3{font-size:clamp(24px,3vw,44px);letter-spacing:-.04em;line-height:1.1;margin:0}
+.gc-set-copy h3{font-size:clamp(20px,2vw,28px)}
+.gc-set-copy p{font-size:16px;line-height:1.5;color:#555;margin:0}
+.gc-set-copy .gc-set-price{color:var(--ink);font-weight:600}
+.gc-set-price span{font-size:12px;color:var(--muted);font-weight:400}
+.gc-set-copy .primary{width:100%;margin-top:4px;min-height:52px;justify-content:center}
+.gc-set-reassurance{margin-top:-2px}
+.gc-gallery-merch .gc-set-grid>.gc-set-card .gc-set-copy{padding:14px 0 0;gap:8px}
+.gc-gallery-merch .gc-set-grid>.gc-set-card .gc-set-copy p{font-size:14px}
+.gc-gallery-merch .gc-set-grid>.gc-set-card .gc-set-copy .gc-eyebrow{font-size:10px}
+.gc-more-designs{padding:36px 0 0}
+.gc-more-designs h2{font-size:clamp(24px,2.5vw,32px);letter-spacing:-.035em;margin:0 0 20px}
+/* Render the actual sample prints into a reusable room scene, without an image API. */
+.gc-room{position:relative;aspect-ratio:4/3;overflow:hidden;isolation:isolate;background:#e7e4dc}
+.gc-room-wall{position:absolute;inset:0 0 21%;background:linear-gradient(123deg,#b9b7ae 0%,#eae7df 36%,#f5f3ed 65%,#d9d6ce 100%);box-shadow:inset 0 -6px 9px #00000013}
+.gc-room-wall:after{content:"";position:absolute;inset:auto 0 0;height:5px;background:linear-gradient(#f3f0e8,#c7c2b7)}
+.gc-room-floor{position:absolute;inset:79% 0 0;background:repeating-linear-gradient(94deg,transparent 0 12%,#b3a18b55 12.2% 12.6%),linear-gradient(140deg,#b9a48c,#e5d2b9 60%,#c5b198);box-shadow:inset 0 8px 18px #00000016}
+.gc-room-prints{position:absolute;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:2.6%;inset:auto 6% 15%}
+.gc-room-prints .stage{padding:0;aspect-ratio:3/4;background:none;width:100%;min-width:0;overflow:visible}
+.gc-room-prints .frame{width:100%;max-height:none;padding:clamp(3px,.55vw,8px);transform:perspective(700px) rotateX(-2deg);transform-origin:bottom;box-shadow:3px 7px 12px #0005,1px 1px 3px #0006}
+.gc-room-prints .mat{padding:5%}
+.gc-room-prints .mat img{object-fit:contain;background:#faf8f2}
+.gc-builder-room{max-width:650px;margin:20px 0}
+@media(max-width:700px){
+ .gc-collection-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}
+ .gc-collection-grid .gc-design-card .stage{padding:8%}
+ .gc-design-card .captionline strong{font-size:16px}
+ .gc-design-card .gc-design-price{font-size:11px}
+ .gc-design-action{font-size:13px}
+ .gc-collection-set{padding:24px 0;margin:24px 0 0}
+ .gc-collection-set .gc-set-feature{grid-template-columns:1fr;gap:18px}
+ .gc-set-copy{gap:9px}
+ .gc-set-copy h2{font-size:29px}
+ .gc-set-copy .primary{min-height:48px}
+ .gc-more-designs{padding-top:26px}
+}
