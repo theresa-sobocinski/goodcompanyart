@@ -252,3 +252,12 @@ header .right [data-gallery] svg{width:18px;height:18px}
  .gc-upgrade-option{grid-template-columns:minmax(86px,35%) minmax(0,1fr)}
  .gc-personalize-panel,.gc-product-config{padding-top:16px}
 }
+
+.gc-home-transform{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(24px,4vw,70px);align-items:center}
+.gc-home-transform h2{font-size:clamp(28px,4vw,48px);line-height:1.1;letter-spacing:-.045em;margin:14px 0 16px}
+.gc-home-transform p{font-size:16px;line-height:1.6;max-width:460px}
+.gc-home-transform .gc-eyebrow{font-size:11px;letter-spacing:.12em;font-weight:600;color:var(--muted)}
+.gc-home-transform figure{min-width:0;margin:0}
+.gc-home-transform figure img{display:block;width:100%;height:auto}
+.gc-home-transform figcaption{margin-top:8px}
+@media(max-width:700px){.gc-home-transform{grid-template-columns:1fr;gap:20px}}
