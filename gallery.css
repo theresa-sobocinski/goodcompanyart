@@ -190,3 +190,65 @@ header .right [data-gallery] svg{width:18px;height:18px}
  .gc-set-copy .primary{min-height:48px}
  .gc-more-designs{padding-top:26px}
 }
+
+/* Conversion-first shopping: keep the next action obvious in each state. */
+#collections{scroll-margin-top:24px}
+.gc-home-quality{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(24px,4vw,70px);align-items:center;background:#f5f3ef}
+.gc-quality-image img{display:block;width:100%;aspect-ratio:5/4;object-fit:cover}
+.gc-home-quality h2,.gc-home-faq h2,.gc-final-cta h2{font-size:clamp(28px,4vw,48px);line-height:1.1;letter-spacing:-.045em;margin:0 0 16px}
+.gc-home-quality p,.gc-final-cta p{font-size:16px;line-height:1.6;max-width:480px}
+.gc-home-faq{max-width:900px;margin:0 auto;padding-top:52px;padding-bottom:52px}
+.gc-home-faq details{border-bottom:1px solid var(--line);padding:16px 0}
+.gc-home-faq summary{cursor:pointer;font-weight:600;font-size:15px}
+.gc-home-faq details p{line-height:1.6;color:var(--muted);margin:12px 0 4px}
+.gc-final-cta{background:#eae7e1;padding:clamp(32px,6vw,80px) 20px;text-align:center}
+.gc-final-cta p{margin:0 auto 22px}
+.gc-personalize-panel{border-top:1px solid var(--line);padding:22px 0 12px;margin-top:22px}
+.gc-personalize-panel h2,.gc-product-config h2,.gc-set-purchase h2{font-size:21px;line-height:1.2;letter-spacing:-.025em;margin:8px 0 16px}
+.gc-personalize-panel>.primary{width:100%;min-height:50px}
+.gc-personalize-panel>.small{margin:10px 0 0}
+.gc-personalize-panel .mini-pet{margin:8px 0 16px}
+.gc-product-config{border-top:1px solid var(--line);padding-top:20px;margin-top:16px}
+.gc-product-config.gc-config-secondary{margin-top:20px}
+.gc-product-config.gc-config-secondary .gc-eyebrow{color:var(--muted)}
+.gc-product-config .choices{margin-bottom:8px}
+.gc-product-config .frame-picker{margin:14px 0 20px}
+.gc-personalize-panel .gc-eyebrow,.gc-product-config .gc-eyebrow,.gc-set-purchase .gc-eyebrow{font-size:11px;letter-spacing:.1em;font-weight:600;color:var(--muted);margin:0}
+.gc-upgrade h3{font-size:22px;letter-spacing:-.035em}
+.gc-upgrade-single{display:flex;justify-content:space-between;gap:12px;padding:14px 0;border-top:1px solid var(--line);margin-top:14px}
+.gc-upgrade-option{display:grid;grid-template-columns:minmax(86px,34%) minmax(0,1fr);align-items:center;gap:10px 14px;padding:16px 0;border-top:1px solid var(--line)}
+.gc-upgrade-option .gc-set-art{padding:8px;margin:0}
+.gc-upgrade-option p{margin:5px 0}
+.gc-upgrade-option>button{grid-column:1/-1;width:100%;justify-content:center}
+.gc-set-pdp-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr);gap:clamp(24px,4vw,72px);align-items:start}
+.gc-set-pdp h1{font-size:clamp(32px,4vw,54px);letter-spacing:-.05em;line-height:1.08;margin:10px 0 14px}
+.gc-set-pdp h2{font-size:22px;letter-spacing:-.035em;margin:24px 0 14px}
+.gc-set-purchase>p{line-height:1.5}
+.gc-set-purchase hr{border:0;border-top:1px solid var(--line);margin:24px 0}
+.gc-set-purchase .primary.full{width:100%;min-height:52px}
+.gc-set-total{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 12px;font-size:16px;margin:20px 0 8px}
+.gc-set-total strong{font-size:26px}
+.gc-set-total del,.gc-set-total span{font-size:14px;color:var(--muted)}
+.gc-set-config{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:20px 0}
+.gc-set-config label{display:grid;gap:6px;font-size:13px;font-weight:600}
+.gc-set-config select{width:100%;min-width:0;min-height:44px;padding:10px;border:1px solid var(--line);background:white}
+.gc-included{background:none;padding:0;align-items:start;gap:12px}
+.gc-included figure{margin:0;min-width:0}
+.gc-included .stage{background:#eeece6;padding:10%}
+.gc-included .frame{width:100%}
+.gc-included figcaption{display:grid;gap:4px;font-size:13px;margin-top:8px;overflow-wrap:anywhere}
+.gc-included figcaption span{font-size:11px;color:var(--muted)}
+.gc-set-error{border-top:1px solid var(--line);padding:12px 0}
+.gc-set-error p{font-size:13px;line-height:1.5}
+.gc-set-pdp .product-details{margin-top:24px}
+@media(max-width:700px){
+ .gc-home-quality,.gc-set-pdp-grid{grid-template-columns:1fr;gap:22px}
+ .gc-home-faq{padding-top:32px;padding-bottom:32px}
+ .gc-set-pdp h1{font-size:35px}
+ .gc-set-pdp h2{font-size:20px}
+ .gc-included{gap:8px}
+ .gc-included figcaption{font-size:12px}
+ .gc-set-config{margin:14px 0}
+ .gc-upgrade-option{grid-template-columns:minmax(86px,35%) minmax(0,1fr)}
+ .gc-personalize-panel,.gc-product-config{padding-top:16px}
+}
