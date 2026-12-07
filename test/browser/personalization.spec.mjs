@@ -28,6 +28,7 @@ async function fixture(page, { populated = true, directUploads = true, trio = fa
     { designId: 'sketchbook-0', name: 'Approved sketch', styleId: 'sketchbook', styleName: 'Sketchbook', themes: [{ id: 'classic', name: 'Classic' }], description: '', sampleUrl: image, featured: false },
   ];
   if (trio) for (const i of [1,2]) templates.push({ ...templates[0], designId: 'oil-' + i, name: 'Approved oil ' + i });
+  if (trio) for (const i of [1,2]) templates.push({ ...templates[1], designId: 'character-' + i, name: 'Approved character ' + i });
   const gallery = { templates, personalization: { initialPreviews: 3, additionalPreviews: 6, regenerations: 2, maxPhotoBytes: 20 * 1024 * 1024, directUploads }, pets: [], photos: [], artworks: [], activePetId: null, persistentCart: cart };
   const calls = { uploads: [], puts: [], completes: [], photos: [], generates: [], regenerates: [], mutations: [], events: [], reads: 0 };
   const controls = { completionFailures: 0, uploadStatus: 200, regenerateFailures: 0 };
@@ -603,4 +604,58 @@ test('product page exposes the photo action before print configuration', async (
     config: info.querySelector('.gc-product-config').getBoundingClientRect().top
   }));
   expect(positions.upload).toBeLessThan(positions.config);
+});
+
+
+test('product format selector shows only curated verified formats and updates the product without generating', async ({ page }) => {
+  const { calls } = await fixture(page, { populated: false, trio: true });
+  await visit(page);
+  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('[data-product="character-1"]').first().click();
+  await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.gc-format-options button')).toHaveCount(3);
+  await expect(page.locator('[data-product-scene]')).toHaveAttribute('data-product-scene','artwork');
+  await page.locator('[data-product-view="room"]').click();
+  await expect(page.locator('[data-product-scene]')).toHaveAttribute('data-product-scene','room');
+  await page.locator('[data-pdp-format="character-duo"]').click();
+  await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
+  await expect(page.locator('.detail-info .price')).toContainText('$159');
+  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(2);
+  await expect(page.locator('.gc-format-includes')).toContainText('The Observer');
+  await page.locator('[data-pdp-format="character-trio"]').click();
+  await expect(page.locator('.detail-info .price')).toContainText('$219');
+  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(3);
+  await page.locator('[data-pdp-format="single"]').click();
+  await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
+  await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
+  expect(calls.generates).toHaveLength(0);
+  expect(calls.uploads).toHaveLength(0);
+  await page.locator('.crumb [data-shop="Character"]').click();
+  await page.locator('[data-product="character-2"]').first().click();
+  await expect(page.locator('.gc-format-options button')).toHaveCount(2);
+  await expect(page.locator('[data-pdp-format="character-duo"]')).toHaveCount(0);
+  await page.locator('.crumb [data-shop="Character"]').click();
+  await page.locator('[data-product="character-3"]').first().click();
+  await expect(page.locator('.gc-format-selector')).toHaveCount(0);
+});
+
+test('product page duo preview uses one upload and only generates its two curated designs', async ({ page }) => {
+  const { gallery, calls, bytes } = await fixture(page, { populated: false, trio: true });
+  await visit(page);
+  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('[data-product="character-1"]').first().click();
+  await page.locator('[data-pdp-format="character-duo"]').click();
+  await page.locator('.gc-inline-set-info .gc-product-upload').click();
+  await uploadFile(page, bytes);
+  await expect.poll(() => calls.generates.length).toBe(2);
+  expect(calls.generates).toEqual(['character-1','character-0'].map(designId => ({ photoId, designId })));
+  expect(calls.uploads).toHaveLength(1);
+  for (const item of gallery.artworks) item.generation_status = 'ready';
+  await page.evaluate(() => window.goodcompanyGallery.refresh());
+  await expect(page.locator('[data-add-set]')).toBeEnabled();
+  await page.locator('[data-pdp-format="character-trio"]').click();
+  await page.locator('[data-preview-set]').click();
+  await expect.poll(() => calls.generates.length).toBe(3);
+  expect(calls.generates[2]).toEqual({ photoId, designId: 'character-2' });
+  expect(calls.uploads).toHaveLength(1);
 });
