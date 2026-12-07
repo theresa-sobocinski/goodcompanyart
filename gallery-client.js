@@ -36,7 +36,7 @@
     return `<section class="gc-format-selector" aria-label="Artwork set"><h2>Artwork set</h2><div class="gc-format-options" role="group" aria-label="Choose artwork set">${choices.map(set => {
       const count = set.designIds.length;
       const label = count === 1 ? 'Single' : count === 2 ? 'Duo' : 'Gallery';
-      return `<button type="button" data-pdp-format="${esc(set.id)}" data-pdp-anchor="${esc(product.id)}" aria-pressed="${active === set.id}" ${curatedBusy || addBusy || uploadBusy ? 'disabled' : ''}><span class="gc-format-icon" aria-hidden="true">${set.designIds.map(() => '<i></i>').join('')}</span><strong>${label}</strong><span>${count} framed ${count === 1 ? 'print' : 'prints'}</span></button>`;
+      return `<button type="button" data-pdp-format="${esc(set.id)}" data-pdp-anchor="${esc(product.id)}" aria-pressed="${active === set.id}" ${curatedBusy || addBusy ? 'disabled' : ''}><span class="gc-format-icon" aria-hidden="true">${set.designIds.map(() => '<i></i>').join('')}</span><strong>${label}</strong><span>${count} framed ${count === 1 ? 'print' : 'prints'}</span></button>`;
     }).join('')}</div></section>`;
   }
   function galleryRoom(examples, frame = 'oak', pet = null) {
@@ -662,7 +662,7 @@
     const allReady = items.length === setQuantity && artworks.every(curatedReady);
     const pending = artworks.some(artwork => ['queued','running','processing'].includes(artwork?.generation_status));
     const count = artworks.filter(curatedReady).length;
-    const allowed = ready && items.length === setQuantity && items.every(product => approvedDesign(product.id)) && generationAvailable();
+    const allowed = ready && Boolean(bundle) && items.length === setQuantity && items.every(product => approvedDesign(product.id)) && generationAvailable();
     const variants = curatedVariants(setQuantity);
     const savings = bundle ? Math.max(0, setQuantity * variantFor().priceCents - bundle.priceCents) : 0;
     const missing = artworks.some(artwork => !artwork || artwork.generation_status === 'canceled');
@@ -695,7 +695,6 @@
     const price = info.querySelector('.gc-set-total');
     info.querySelector('h1').after(price);
     price.classList.add('price');
-    const priceNote = info.querySelector('.gc-set-total ~ p.small');
     // Keep the exact set composition visible before customers create previews.
     description.insertAdjacentHTML('afterend', formatSelector(anchor, pdpFormat) + `<p class="gc-format-includes">Includes ${items.map(product => esc(product.name)).join(' · ')}.</p>`);
     const visual = imageColumn.querySelector('.gc-set-visual');
@@ -726,7 +725,7 @@
     return root.innerHTML;
   }
   async function requestCuratedPreviews(photoId) {
-    if (curatedBusy || ownershipPending || !photoId || !generationAvailable() || !curatedVariants(setQuantity).length) return;
+    if (curatedBusy || ownershipPending || !photoId || !generationAvailable() || !approvedBundle(setQuantity)) return;
     const items = curatedProducts();
     if (items.length !== setQuantity || items.some(product => !approvedDesign(product.id))) throw new Error('This set is not available for personalization yet.');
     const owner = ownershipGeneration, run = ++curatedRun;
@@ -827,19 +826,6 @@
       if (visual && !visual.querySelector('.tag')) visual.insertAdjacentHTML('beforeend', `<span class="tag">${artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span>`);
       info.querySelectorAll('p.small').forEach(node => { if (node.textContent === 'Preview your pet before purchasing.') node.remove(); });
     }
-    if (artworkReady && !sandboxMode()) {
-      const group = []; // The explicit format selector replaces inferred companion offers.
-      const duo = approvedBundle(2);
-      const trio = approvedBundle(3);
-      const offers = [[2,duo],[3,trio]].filter(([qty,bundle]) => bundle && group.length >= qty-1);
-      if (offers.length) {
-        const options = offers.map(([qty,bundle]) => {
-          const savings = Math.max(0, qty * variant.priceCents - bundle.priceCents);
-          return `<article class="gc-upgrade-option"><div class="gc-set-art">${[state.current,...group.slice(0,qty-1)].map(product => stage(product, product.id === state.current.id ? state.pet : null,state.frame)).join('')}</div><div><strong>${qty===2?'Duo':'Gallery Trio'}</strong><p class="small">${qty} framed artworks${savings ? ' · Save ' + cartMoney(savings) : ''}</p><strong>${cartMoney(bundle.priceCents)}</strong></div><button class="outline" data-curated-set="${esc(state.current.cat)}" data-set-count="${qty}">Preview ${qty===2?'duo':'gallery set'} →</button></article>`;
-        }).join('');
-        info.insertAdjacentHTML('beforeend', `<aside class="commerce-suggestions gc-upgrade"><h3>Complete the gallery.</h3><p class="small">Keep your portrait or add matching artwork using the same photo.</p><div class="gc-upgrade-single"><strong>Single artwork</strong><span>${cartMoney(variant.priceCents)}</span></div>${options}<p class="small">Your single print is always available above.</p></aside>`);
-      }
-    }
     const suggestions = products.filter(product => product.id !== state.current.id && approvedDesign(product.id)).slice(0, 2);
     if (artworkReady && suggestions.length) info.insertAdjacentHTML('beforeend', `<aside class="commerce-suggestions"><h3>Explore another design</h3><p class="small">Your pet photo is already saved.</p>${suggestions.map(product => `<button class="link" data-upsell-design="${esc(product.id)}">${esc(product.name)} →</button>`).join('')}</aside>`);
     refineProductDetail(info, artworkReady);
@@ -884,8 +870,8 @@
     const sizeNote = config.querySelector('.size-note');
     if (sizeNote) info.querySelector('.product-details')?.before(sizeNote);
     const preview = panel.querySelector('[data-preview-design], [data-retry-art]');
-    if (preview) { preview.textContent = preview.hasAttribute('data-retry-art') ? 'Retry my preview →' : 'Create my preview →'; config.append(preview); }
-    else if (!artworkReady && !state.pet) config.insertAdjacentHTML('beforeend', '<button type="button" class="primary full gc-create-preview" data-upload>Create my preview →</button>');
+    if (preview) { preview.textContent = preview.hasAttribute('data-retry-art') ? 'Retry my preview →' : 'Create my preview →'; preview.classList.add('primary','full'); }
+    // The upload tile itself opens the preview dialog; avoid a duplicate CTA.
     const add = config.querySelector('#add');
     if (add && !artworkReady) add.hidden = true;
   }
@@ -1322,7 +1308,7 @@
         if (button.dataset.pdpFormat === 'single') {
           pdpAnchor = ''; pdpFormat = ''; curatedCategory = ''; curatedIds = []; setArtworkIds.clear();
           state.current = anchor; state.page = 'detail'; pdpImageKey = anchor.id;
-          render(); return;
+          render(); document.querySelector('[data-pdp-format="single"]')?.focus({ preventScroll: true }); return;
         }
         const set = formatsFor(anchor).find(item => item.id === button.dataset.pdpFormat && sellableFormat(item));
         if (!set) return;
@@ -1335,6 +1321,7 @@
           state.size = sizeLabel(preferred); state.frame = preferred.frame;
         }
         state.current = anchor; state.page = 'set'; render();
+        [...document.querySelectorAll('[data-pdp-format]')].find(item => item.dataset.pdpFormat === pdpFormat)?.focus({ preventScroll: true });
         void track('upsell_clicked'); void track('bundle_builder_opened');
       }
       else if (button.dataset.curatedSet) {
