@@ -49,7 +49,7 @@
     }).join('')}</div>${options.some(set => !sellableFormat(set)) ? '<p class="small gc-format-preview-note">Development preview · unapproved sets cannot be ordered.</p>' : ''}</section>`;
   }
   function galleryRoom(examples, frame = 'oak', pet = null) {
-    return `<div class="gc-room" role="img" aria-label="Illustrative gallery arrangement of three separately framed artwork designs"><div class="gc-room-wall"></div><div class="gc-room-floor"></div><div class="gc-room-prints">${examples.map(product => stage(product, pet, frame)).join('')}</div></div>`;
+    return `<div class="gc-room" role="img" aria-label="Illustrative gallery arrangement of ${examples.length} separately framed artwork designs"><div class="gc-room-wall"></div><div class="gc-room-floor"></div><div class="gc-room-prints">${examples.map(product => stage(product, pet, frame)).join('')}</div></div>`;
   }
   function galleryMerchandising(category) {
     const single = Boolean(category && category !== 'All');
@@ -137,7 +137,7 @@
         return { cents: bundle.priceCents, saving: Math.max(0, quantity * variant.priceCents - bundle.priceCents) };
       }).sort((a,b) => a.cents-b.cents) : [];
       const price = prices[0];
-      return `<article class="gc-home-set-card"><button type="button" data-curated-set="${esc(set.category)}" data-set-count="${quantity}" aria-label="Explore ${esc(set.category)} ${label}"><div class="gc-home-set-visual" data-count="${quantity}">${galleryRoom(items,"oak")}</div><div class="gc-home-card-meta"><strong>${esc(set.category)} ${label}</strong>${price ? `<span class="gc-home-card-price">From ${cartMoney(price.cents).replace(/\\.00$/, "")}</span>` : ""}</div><div class="gc-home-card-style">${quantity} framed prints${price?.saving ? ` · Save ${cartMoney(price.saving).replace(/\\.00$/, "")} at starting price` : ""}${!available ? " · Example set" : ""}</div></button></article>`;
+      return `<article class="gc-home-set-card"><button type="button" data-curated-set="${esc(set.category)}" data-set-count="${quantity}" aria-label="Explore ${esc(set.category)} ${label}"><div class="gc-home-set-visual" data-count="${quantity}">${galleryRoom(items,"oak")}</div><div class="gc-home-card-meta"><strong>${esc(set.category)} ${label}</strong>${price ? `<span class="gc-home-card-price">From ${cartMoney(price.cents).replace(/\.00$/, "")}</span>` : ""}</div><div class="gc-home-card-style">${quantity} framed prints${price?.saving ? ` · Save ${cartMoney(price.saving).replace(/\.00$/, "")} at starting price` : ""}${!available ? " · Example set" : ""}</div></button></article>`;
     }).join("")}</div></section>`;
   }
   home = function () {
@@ -187,7 +187,8 @@
         steps[2].querySelector('p').textContent = 'Choose your size and frame, then place your order.';
         process.querySelectorAll('.process-number').forEach((number, index) => number.textContent = '0' + (index + 1));
       }
-      process.insertAdjacentHTML('beforeend', '<div class="gc-process-examples" aria-label="Example source photo and framed artwork"><figure><img src="' + esc(assets.demo) + '" alt="Example pet photo" loading="lazy"><figcaption>Example pet photo</figcaption></figure><i data-lucide="arrow-right" aria-hidden="true"></i><figure>' + stage(products.find(p => p.id === 'character-0'), null, 'oak') + '<figcaption>Example artwork</figcaption></figure></div>');
+      process.querySelectorAll('.process-image').forEach(image => image.remove());
+      process.querySelector('.process-copy').insertAdjacentHTML('afterend', '<div class="gc-process-examples" aria-label="Illustrative photo and artwork examples"><figure><img src="' + esc(assets.demo) + '" alt="Example pet photo" loading="lazy"><figcaption>Example pet photo</figcaption></figure><figure>' + stage(products.find(p => p.id === 'character-0'), null, 'oak') + '<figcaption>Example artwork</figcaption></figure><span class="gc-example-note">Illustrative examples</span></div>');
       const sets = homeGallerySets();
       if (sets) process.insertAdjacentHTML('afterend', sets);
     }
