@@ -764,6 +764,44 @@
     }
     const suggestions = products.filter(product => product.id !== state.current.id && approvedDesign(product.id)).slice(0, 2);
     if (artworkReady && suggestions.length) info.insertAdjacentHTML('beforeend', `<aside class="commerce-suggestions"><h3>Explore another design</h3><p class="small">Your pet photo is already saved.</p>${suggestions.map(product => `<button class="link" data-upsell-design="${esc(product.id)}">${esc(product.name)} →</button>`).join('')}</aside>`);
+    refineProductDetail(info, artworkReady);
+  }
+  function refineProductDetail(info, artworkReady) {
+    const grid = info.closest('.detail-grid');
+    if (!grid) return;
+    grid.classList.add('gc-portrait-detail');
+    const visual = grid.querySelector(':scope > .stage');
+    if (visual) {
+      const gallery = document.createElement('div');
+      gallery.className = 'gc-product-gallery';
+      gallery.innerHTML = `<div class="gc-product-scene" data-product-scene="room"><div class="gc-product-wall"></div><div class="gc-product-console"><span></span><span></span></div><div class="gc-product-print">${visual.outerHTML}</div><span class="gc-scene-note">Illustrative room visualization</span></div><div class="gc-product-thumbnails" role="group" aria-label="Product images"><button type="button" data-product-view="room" aria-label="View artwork in a room" aria-pressed="true"><span class="gc-thumb-room">${visual.outerHTML}</span><span>In your home</span></button><button type="button" data-product-view="artwork" aria-label="View artwork close up" aria-pressed="false">${visual.outerHTML}<span>The artwork</span></button><button type="button" data-product-view="frame" aria-label="View selected frame visualization" aria-pressed="false"><span class="gc-thumb-frame">${visual.outerHTML}</span><span>Frame detail</span></button></div>`;
+      visual.replaceWith(gallery);
+    }
+    const eyebrow = info.querySelector(':scope > .small');
+    if (eyebrow) eyebrow.textContent = `THE ${state.current.cat.toUpperCase()} COLLECTION`;
+    const panel = info.querySelector('.gc-personalize-panel');
+    const config = info.querySelector('.gc-product-config');
+    if (!panel || !config) return;
+    panel.querySelector('.gc-eyebrow')?.remove();
+    panel.querySelector('h2').textContent = artworkReady ? 'Your personalized artwork' : 'Personalize your artwork';
+    const upload = panel.querySelector('[data-upload]');
+    if (upload && !state.pet) {
+      upload.className = 'gc-product-upload';
+      upload.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M18 2v6m-3-3h6M3 17l5-5 4 4 3-3 5 5"/><circle cx="8" cy="8" r="1"/></svg><strong>Upload a photo</strong><span>See your pet in this artwork</span>';
+    }
+    const reassurance = panel.querySelector(':scope > .small');
+    if (reassurance) reassurance.textContent = 'Free preview before you purchase.';
+    config.querySelector('.gc-eyebrow')?.remove();
+    config.querySelector('h2')?.remove();
+    const sizeLabel = config.querySelector('.label');
+    if (sizeLabel) sizeLabel.textContent = 'Size (inches)';
+    const sizeNote = config.querySelector('.size-note');
+    if (sizeNote) info.querySelector('.product-details')?.before(sizeNote);
+    const preview = panel.querySelector('[data-preview-design], [data-retry-art]');
+    if (preview) { preview.textContent = preview.hasAttribute('data-retry-art') ? 'Retry my preview →' : 'Create my preview →'; config.append(preview); }
+    else if (!artworkReady && !state.pet) config.insertAdjacentHTML('beforeend', '<button type="button" class="primary full gc-create-preview" data-upload>Create my preview →</button>');
+    const add = config.querySelector('#add');
+    if (add && !artworkReady) add.hidden = true;
   }
     function galleryView() {
     const matches = product => {
@@ -843,7 +881,7 @@
       if (state.page === 'detail') {
         enhanceDetail();
         const uploadButton = $('.detail-info [data-upload]');
-        if (uploadButton && !state.pet && approvedDesign(state.current.id)) uploadButton.textContent = generationAvailable() ? 'Upload photo & preview →' : 'Save pet photo';
+        if (uploadButton && !uploadButton.classList.contains('gc-product-upload') && !state.pet && approvedDesign(state.current.id)) uploadButton.textContent = generationAvailable() ? 'Upload photo & preview →' : 'Save pet photo';
       }
     }
     if (!generationAvailable()) {
@@ -1274,6 +1312,13 @@
   document.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.dataset.productView) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      const gallery = button.closest('.gc-product-gallery');
+      gallery.querySelector('[data-product-scene]').dataset.productScene = button.dataset.productView;
+      gallery.querySelectorAll('[data-product-view]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      return;
+    }
     if (button.dataset.size || button.dataset.frame) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (button.dataset.size && configuredSizes().includes(button.dataset.size)) { state.size = button.dataset.size; void track('size_selected'); }

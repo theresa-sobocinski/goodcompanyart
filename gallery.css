@@ -253,6 +253,66 @@ header .right [data-gallery] svg{width:18px;height:18px}
  .gc-personalize-panel,.gc-product-config{padding-top:16px}
 }
 
+/* Product detail: one portrait, a personal preview, and clear print options. */
+.gc-portrait-detail{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,64px);max-width:1180px;margin:0 auto 44px;align-items:start}
+.gc-portrait-detail>*{min-width:0}
+.gc-product-gallery{position:sticky;top:88px}
+.gc-product-scene{position:relative;aspect-ratio:4/5;overflow:hidden;background:#eae7e0;isolation:isolate}
+.gc-product-wall{position:absolute;inset:0;background:linear-gradient(112deg,#cbc9c0,#f6f4ee 53%,#dedbd2);box-shadow:inset 20px 0 42px #0000000a}
+.gc-product-print{position:absolute;inset:9% 19% 23%;display:grid;align-items:center}
+.gc-product-print>.stage{width:100%;height:100%;padding:0;background:none;aspect-ratio:auto;overflow:visible}
+.gc-product-print .frame{width:100%;max-height:100%;box-shadow:4px 8px 18px #0004}
+.gc-product-print .tag{display:none}
+.gc-product-console{position:absolute;bottom:0;left:8%;right:-2%;height:19%;border-top:9px solid #bba382;background:repeating-linear-gradient(90deg,#c1aa8d 0 4px,#ae987b 5px 6px);box-shadow:0 -4px 16px #0001}
+.gc-product-console span{position:absolute;bottom:100%;width:13%;height:52%;border-radius:40% 40% 20% 20%;background:linear-gradient(100deg,#35372f,#616055,#292d27);left:9%}
+.gc-product-console span+span{left:auto;right:9%;height:74%;width:12%;background:linear-gradient(90deg,#c6bda8,#f2ecdc,#c7bca4);border-radius:35% 35% 20% 20%}
+.gc-scene-note{position:absolute;bottom:9px;left:12px;padding:4px 7px;background:#fffdf0dd;color:#57564f;font-size:10px}
+.gc-product-thumbnails{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.gc-product-thumbnails button{padding:0 0 7px;min-width:0;overflow:hidden;border:1px solid transparent;background:#f4f2ee;font-size:11px}
+.gc-product-thumbnails button[aria-pressed=true]{border-color:#151515}
+.gc-product-thumbnails button>span:last-child{display:block;margin-top:6px}
+.gc-product-thumbnails .stage{aspect-ratio:4/3;width:100%;padding:15%;background:#e8e4dc}
+.gc-product-thumbnails .tag{display:none}
+.gc-thumb-room,.gc-thumb-frame{display:block;overflow:hidden}
+.gc-thumb-room .stage{background:linear-gradient(125deg,#d4d0c3,#f3f0e5)}
+.gc-thumb-frame .stage{transform:scale(2);transform-origin:20% 80%}
+.gc-product-scene[data-product-scene=artwork] .gc-product-console,.gc-product-scene[data-product-scene=frame] .gc-product-console{display:none}
+.gc-product-scene[data-product-scene=artwork] .gc-product-print{inset:6% 12%}
+.gc-product-scene[data-product-scene=frame] .gc-product-print{inset:5%;transform:scale(2.2);transform-origin:10% 85%}
+.gc-portrait-detail .detail-info>h1{font-size:clamp(28px,3vw,40px);margin:10px 0 12px;letter-spacing:-.035em}
+.gc-portrait-detail .detail-info>.small{font-size:12px;letter-spacing:.04em;color:#62625f}
+.gc-portrait-detail .price{font-size:23px;margin:0 0 14px}
+.gc-portrait-detail .detail-info>p{line-height:1.55}
+.gc-portrait-detail .gc-personalize-panel{padding:20px 0 0;margin-top:20px}
+.gc-portrait-detail .gc-personalize-panel h2{font-size:17px;letter-spacing:0;margin:0 0 12px}
+.gc-product-upload{display:flex;width:100%;min-height:132px;padding:20px;align-items:center;justify-content:center;flex-direction:column;gap:8px;border:1px dashed #aaa8a2;border-radius:4px;background:#fcfbf9}
+.gc-product-upload:hover{background:#f2efe9;text-decoration:none}
+.gc-product-upload strong{font-size:16px}
+.gc-product-upload span{font-size:14px;color:#686762}
+.gc-portrait-detail .gc-product-config{margin-top:20px;padding-top:20px}
+.gc-portrait-detail .choices{display:flex;flex-wrap:wrap;gap:12px 20px;margin-top:10px}
+.gc-portrait-detail .choices button{display:inline-flex;align-items:center;gap:8px;padding:2px 0;min-height:34px;border:0;background:none;color:var(--ink)}
+.gc-portrait-detail .choices button:before{content:'';width:18px;height:18px;border:1px solid #d5d3ce;border-radius:50%;box-sizing:border-box}
+.gc-portrait-detail .choices button.selected:before{border:6px solid #151515;background:#fff}
+.gc-portrait-detail .frame-picker{margin:18px 0 20px}
+.gc-portrait-detail .finish-grid{display:flex;flex-wrap:wrap;gap:12px}
+.gc-portrait-detail .finish-option{width:54px}
+.gc-portrait-detail .finish-photo{height:48px;aspect-ratio:1;padding:4px}
+.gc-portrait-detail .finish-photo img{display:none}
+.gc-portrait-detail [data-frame=oak] .finish-photo{background:#c3a47b}
+.gc-portrait-detail [data-frame=black] .finish-photo,.gc-portrait-detail [data-frame=metal-black] .finish-photo{background:#222}
+.gc-portrait-detail [data-frame=white] .finish-photo,.gc-portrait-detail [data-frame=metal-white] .finish-photo{background:#faf9f5}
+.gc-portrait-detail [data-frame=dark] .finish-photo{background:#77503a}
+.gc-portrait-detail [data-frame=metal-silver] .finish-photo{background:linear-gradient(120deg,#a4a4a4,#eee,#aaa)}
+.gc-portrait-detail [data-frame=metal-gold] .finish-photo{background:linear-gradient(120deg,#b99a50,#ead9a4,#c0a266)}
+.gc-portrait-detail .finish-photo:has(.finish-unavailable){background:#eee}
+.gc-portrait-detail .finish-check{display:none}
+.gc-portrait-detail .finish-heading{font-size:11px;color:#777;margin-bottom:8px}
+.gc-portrait-detail .gc-product-config>.primary{width:100%;min-height:54px;margin-top:8px}
+.gc-portrait-detail #add[hidden]{display:none}
+.gc-portrait-detail #purchaseStatus{font-size:11px;line-height:1.5;margin:12px 0}
+@media(max-width:700px){.gc-portrait-detail{grid-template-columns:minmax(0,1fr);gap:24px}.gc-product-gallery{position:static}.gc-product-scene{aspect-ratio:1}.gc-product-print{inset:6% 24% 22%}.gc-product-thumbnails .stage{aspect-ratio:5/3}.gc-portrait-detail .detail-info>h1{font-size:30px}.gc-portrait-detail .choices{gap:16px}}
+
 .gc-home-transform{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(24px,4vw,70px);align-items:center}
 .gc-home-transform h2{font-size:clamp(28px,4vw,48px);line-height:1.1;letter-spacing:-.045em;margin:14px 0 16px}
 .gc-home-transform p{font-size:16px;line-height:1.6;max-width:460px}
