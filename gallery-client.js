@@ -980,7 +980,11 @@
     if (button.hasAttribute('data-shop')) { void track('collection_viewed'); void track('art_style_selected'); }
     if (button.dataset.product) void track('design_selected');
     try {
-      if (button.hasAttribute('data-gallery')) { builderOpen = false; curatedCategory = ''; state.page = 'gallery'; render(); void track('gallery_viewed'); }
+      if (button.hasAttribute('data-gallery-sets')) {
+        state.page = 'home'; close('cart'); render();
+        document.querySelector('.gc-gallery-merch')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }
+      else if (button.hasAttribute('data-gallery')) { builderOpen = false; curatedCategory = ''; state.page = 'gallery'; render(); void track('gallery_viewed'); }
       else if (button.dataset.galleryFilter) { favoriteOnly = button.dataset.galleryFilter === 'favorites'; render(); }
       else if (button.dataset.curatedSet) {
         const category = button.dataset.curatedSet;
@@ -1143,6 +1147,7 @@
     }
     if (event.key === 'Escape') previousFocus?.focus();
   });
+  document.querySelector('header nav')?.insertAdjacentHTML('beforeend', '<button class="navhide" data-gallery-sets>Gallery sets</button>');
   document.querySelector('.right')?.insertAdjacentHTML('afterbegin', '<button data-gallery aria-label="My Gallery" title="My Gallery"><i data-lucide="images" aria-hidden="true"></i><span>My Gallery</span></button>');
   window.lucide?.createIcons();
   try {
