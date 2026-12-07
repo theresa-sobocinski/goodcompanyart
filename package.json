@@ -4,28 +4,49 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.mjs",
-    "dev": "node --watch server.mjs",
+    "start": "next start -p 4242 -H 127.0.0.1",
+    "dev": "next dev -p 4242 -H 127.0.0.1",
+    "build": "next build",
+    "typecheck": "tsc --noEmit",
+    "start:legacy": "node server.mjs",
+    "dev:legacy": "node --watch server.mjs",
     "worker": "node gallery-worker.mjs",
     "worker:print": "node fulfillment.mjs",
-    "test": "node --test test/*.test.mjs",
+    "worker:operations": "node operations-worker.mjs",
+    "worker:analytics": "node analytics-worker.mjs",
+    "worker:supplier-status": "node supplier-status-worker.mjs",
+    "test": "DOTENV_CONFIG_PATH=/dev/null node --test test/*.test.mjs",
+    "test:next": "playwright test --config playwright.next.config.mjs",
+    "setup:supabase": "node scripts/setup-supabase.mjs",
+    "check:configuration": "node scripts/check-configuration.mjs",
     "test:browser": "playwright test",
     "test:heic": "node --test test/heic.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
+    "acorn": "^8.19.0",
     "dotenv": "^16.6.1",
     "file-type": "^22.3.0",
     "heic-convert": "^2.1.0",
     "heic-decode": "^2.1.0",
     "heic2any": "^0.0.4",
     "lucide": "^1.88.0",
+    "next": "^16.5.0",
     "openai": "^7.71.0",
+    "posthog-js": "^1.457.11",
+    "posthog-node": "^6.7.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "server-only": "^0.0.1",
     "sharp": "^0.35.6",
     "stripe": "^23.2.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
-    "@playwright/test": "^1.65.2"
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,18 +1,29 @@
 import 'dotenv/config';
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
-import { db, checked, guestSession, handleGalleryRequest, rateLimit } from './gallery.mjs';
+import { db, checked, guestSession, handleGalleryRequest, rateLimit, gallerySnapshot, ownedPhoto, signed, DESIGN_IDS } from './gallery.mjs';
 import { snapshotCheckout, stripeLineItems, expireCartCheckout } from './cart.mjs';
 import { startGalleryWorker } from './gallery-worker.mjs';
 import { PhotoError } from './photo-processing.mjs';
 import { startPrintWorker } from './fulfillment.mjs';
 import { handlePrintAdmin } from './print-admin.mjs';
+import { handlePersonalizationAdmin } from './personalization-admin.mjs';
+import { assertStripeEnvironment } from './environment.mjs';
+import { catalogScript } from './catalog.mjs';
+import { heicAsset } from './heic-assets.mjs';
+import { commerceRpc, getOrder, processStripeEvent, validateDestination, verifyTaxSetup } from './commerce.mjs';
+import { handleCommerceAdmin } from './commerce-admin.mjs';
+import { handleSandboxRequest, handleSandboxEvent, sandboxEnabled } from './sandbox-commerce.mjs';
+import { handleOperationsAdmin } from './operations-admin.mjs';
+import { handleCommunicationsWebhook } from './customer-communications.mjs';
+import { handleAnalyticsRequest } from './analytics-http.mjs';
+import { handleArteloWebhook } from './supplier-lifecycle.mjs';
 
-const projectDir = path.dirname(fileURLToPath(import.meta.url));
+const projectDir = process.cwd();
 const port = Number(process.env.PORT || 4242);
 const host = process.env.HOST || '127.0.0.1';
 const appOrigin = new URL(process.env.APP_URL || `http://localhost:${port}`).origin;
@@ -26,7 +37,6 @@ const taxRegistrationConfirmed = process.env.STRIPE_TAX_REGISTRATION_CONFIRMED =
 const productTaxCode = process.env.STRIPE_PRODUCT_TAX_CODE || '';
 const allowLivePayments = process.env.STRIPE_ALLOW_LIVE_PAYMENTS === 'true';
 const liveKey = /^(sk|rk)_live_/.test(secretKey);
-const eventLogPath = path.join(projectDir, '.local', 'paid-sessions.jsonl');
 
 class HttpError extends Error {
   constructor(statusCode, message) {
@@ -56,6 +66,7 @@ async function readBody(request, limit = 64 * 1024) {
 }
 
 function assertCheckoutReady() {
+  assertStripeEnvironment();
   if (!stripe) throw new HttpError(503, 'Stripe is not configured. Add a sandbox secret key to the local .env file.');
   if (!webhookSecret) throw new HttpError(503, 'Verified payment webhooks must be configured before checkout.');
   if (liveKey && !allowLivePayments) throw new HttpError(503, 'Live payments are disabled until shipping, fulfillment, and tax setup are ready.');
@@ -77,7 +88,11 @@ async function createCheckoutSession(request, response) {
     throw new HttpError(400, 'Request body must be valid JSON.');
   }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Checkout body must be an object.');
   assertCheckoutReady();
+  // Older clients can still supply a preflight; new clients collect the actual
+  // address only in hosted Checkout. The webhook enforces the pinned policy.
+  if (body.shippingAddress !== undefined) validateDestination(body.shippingAddress);
   const gallerySession = await guestSession(request, response);
   await rateLimit(`checkout:${gallerySession.id}`, 20, 60);
   let order = await snapshotCheckout(db, gallerySession, body);
@@ -92,10 +107,25 @@ async function createCheckoutSession(request, response) {
   } else if (order.checkoutExpired || order.status === 'paid') {
     order = await snapshotCheckout(db, gallerySession, { ...body, mutationId: randomUUID() });
   }
+  const attempt = checked(await db.from('checkout_sessions').select('request_params,created_at').eq('order_id', order.id).maybeSingle());
+  if (attempt?.request_params) {
+    // Never recreate an ambiguously created session after Stripe may prune the
+    // idempotency record. Operations must reconcile this attempt first.
+    if (Date.now() - new Date(attempt.created_at).getTime() >= 23 * 60 * 60 * 1000) throw new HttpError(409, 'This checkout needs reconciliation. Your bag is saved; contact support before retrying.');
+    const recovered = await stripe.checkout.sessions.create(attempt.request_params, { idempotencyKey: `gallery-order-${order.id}` });
+    await commerceRpc(db, 'commerce_bind_checkout', { order_uuid: order.id, stripe_id: recovered.id, params: attempt.request_params });
+    if (!recovered.url) throw new HttpError(409, 'Checkout is processing. Refresh your bag before retrying.');
+    return sendJson(response, 200, { url: recovered.url });
+  }
   const lineItems = stripeLineItems(order);
-  if (taxEnabled) for (const item of lineItems) {
-    item.price_data.tax_behavior = 'exclusive';
-    item.price_data.product_data.tax_code = productTaxCode;
+  if (taxEnabled) {
+    // Read existing account setup; never create registrations or alter business
+    // settings. A flag alone is not proof that Stripe can calculate tax.
+    await verifyTaxSetup(stripe, productTaxCode, liveKey);
+    for (const item of lineItems) {
+      item.price_data.tax_behavior = 'exclusive';
+      item.price_data.product_data.tax_code = productTaxCode;
+    }
   }
   const freeShippingEligible = order.shippingCents === 0;
   const selectedShippingRate = freeShippingEligible ? freeShippingRateId : shippingRateId;
@@ -107,7 +137,12 @@ async function createCheckoutSession(request, response) {
     mode: 'payment',
     line_items: lineItems,
     shipping_address_collection: { allowed_countries: ['US'] },
-    shipping_options: [{ shipping_rate: selectedShippingRate }],
+    // The retrieved approved Stripe rate is pinned as inline data. This keeps
+    // snapshot cents immutable even if an administrator replaces Dashboard rates.
+    shipping_options: [{ shipping_rate_data: { type: 'fixed_amount',
+      display_name: freeShippingEligible ? 'Free standard shipping' : 'Standard shipping',
+      fixed_amount: { amount: order.shippingCents, currency: order.currency },
+      ...(taxEnabled ? { tax_behavior: 'exclusive', tax_code: process.env.STRIPE_SHIPPING_TAX_CODE || undefined } : {}) } }],
     success_url: `${appOrigin}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${appOrigin}/?checkout=cancel`,
     client_reference_id: order.id,
@@ -116,8 +151,9 @@ async function createCheckoutSession(request, response) {
   };
   if (taxEnabled) sessionParams.automatic_tax = { enabled: true };
 
-  const session = await stripe.checkout.sessions.create(sessionParams, { idempotencyKey: `gallery-order-${order.id}` });
-  checked(await db.from('gallery_orders').update({ stripe_session_id: session.id }).eq('id', order.id));
+  const stored = await commerceRpc(db, 'commerce_store_checkout_params', { order_uuid: order.id, params: sessionParams });
+  const session = await stripe.checkout.sessions.create(stored.requestParams, { idempotencyKey: `gallery-order-${order.id}` });
+  await commerceRpc(db, 'commerce_bind_checkout', { order_uuid: order.id, stripe_id: session.id, params: stored.requestParams });
   if (!session.url) throw new Error('Stripe did not return a Checkout URL.');
   sendJson(response, 200, { url: session.url, shipping: freeShippingEligible ? 'free' : 'standard' });
 }
@@ -139,43 +175,8 @@ async function getCheckoutSession(request, requestUrl, response) {
     paymentStatus: session.payment_status,
     amountTotal: session.amount_total,
     currency: session.currency,
+    order: await getOrder(db, gallerySession, order.id),
   });
-}
-
-async function recordPaidSession(event, session) {
-  if (session.metadata?.storefront !== 'goodcompanyart') return;
-  if (db && session.metadata?.gallery_order_id) {
-    // Checkout signs the address as part of the verified webhook payload.
-    const shipping = session.collected_information?.shipping_details || session.shipping_details;
-    const address = shipping?.address;
-    checked(await db.rpc('record_print_payment', { order_uuid: session.metadata.gallery_order_id,
-      checkout_id: session.id, total_cents: session.amount_total,
-      merchandise_cents: session.amount_subtotal, currency_code: session.currency, stripe_live: session.livemode === true,
-      shipping: address ? { name: shipping.name, street1: address.line1, street2: address.line2,
-        city: address.city, state: address.state, zipcode: address.postal_code, country: address.country } : null }));
-    return;
-  }
-  await mkdir(path.dirname(eventLogPath), { recursive: true });
-  const previous = await readFile(eventLogPath, 'utf8').catch(() => '');
-  const rows = previous.split('\n').filter(Boolean);
-  if (rows.some((row) => {
-    try {
-      return JSON.parse(row).sessionId === session.id;
-    } catch {
-      return false;
-    }
-  })) return;
-
-  const record = {
-    eventId: event.id,
-    sessionId: session.id,
-    paymentStatus: session.payment_status,
-    amountTotal: session.amount_total,
-    currency: session.currency,
-    fulfillmentStatus: 'pending_manual_fulfillment',
-    recordedAt: new Date().toISOString(),
-  };
-  await appendFile(eventLogPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
 }
 
 async function handleWebhook(request, response) {
@@ -191,20 +192,31 @@ async function handleWebhook(request, response) {
     throw new HttpError(400, 'Stripe webhook signature verification failed.');
   }
 
-  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
-    const session = event.data.object;
-    if (session.payment_status === 'paid') await recordPaidSession(event, session);
-  } else if (event.type === 'checkout.session.async_payment_failed') {
-    console.info(`Verified asynchronous payment failure event ${event.id}.`);
-  }
+  if (await handleSandboxEvent(event, stripe)) return sendJson(response, 200, { received: true, sandbox: true });
+  if (!db) throw new HttpError(503, 'Durable payment storage is not configured.');
+  await processStripeEvent(db, stripe, event, rawBody);
 
   sendJson(response, 200, { received: true });
 }
 
-async function handleRequest(request, response) {
+export async function handleRequest(request, response) {
   const requestUrl = new URL(request.url || '/', appOrigin);
+  if (await handleCommunicationsWebhook(request, response, requestUrl, { readBody, sendJson, client: db })) return;
+  if (await handleArteloWebhook(request, response, requestUrl, { readBody, sendJson, client: db })) return;
+  if (await handleAnalyticsRequest(request, response, requestUrl, { client: db, guestSession, rateLimit, readBody, sendJson })) return;
+  if (await handleSandboxRequest(request, response, requestUrl, {
+    db, stripe, readBody, sendJson, guestSession, gallerySnapshot, ownedPhoto, signed, DESIGN_IDS, rateLimit,
+  })) return;
   if (await handleGalleryRequest(request, response, requestUrl, { readBody, sendJson })) return;
   if (await handlePrintAdmin(request, response, requestUrl, { readBody, sendJson })) return;
+  if (await handlePersonalizationAdmin(request, response, requestUrl, { readBody, sendJson })) return;
+  if (await handleCommerceAdmin(request, response, requestUrl, { readBody, sendJson, stripe })) return;
+  if (await handleOperationsAdmin(request, response, requestUrl, { readBody, sendJson, stripe })) return;
+  if (request.method === 'GET' && /^\/api\/orders\/[a-f0-9-]+$/i.test(requestUrl.pathname)) {
+    const session = await guestSession(request, response);
+    await rateLimit(`order:${session.id}`, 60, 60);
+    return sendJson(response, 200, { order: await getOrder(db, session, requestUrl.pathname.split('/').at(-1)) });
+  }
   if (request.method === 'GET' && requestUrl.pathname === '/api/health') {
     return sendJson(response, 200, {
       status: 'ok',
@@ -213,6 +225,7 @@ async function handleRequest(request, response) {
       taxEnabled,
       webhookConfigured: Boolean(webhookSecret),
       galleryConfigured: Boolean(db && process.env.SESSION_HMAC_SECRET),
+      sandboxTestMode: sandboxEnabled(),
     });
   }
   if (request.method === 'POST' && requestUrl.pathname === '/api/create-checkout-session') {
@@ -225,10 +238,16 @@ async function handleRequest(request, response) {
     return handleWebhook(request, response);
   }
   const staticAssets = { '/stripe-client.js': 'stripe-client.js', '/gallery-client.js': 'gallery-client.js', '/gallery.css': 'gallery.css',
-    '/print-admin.js': 'print-admin.js', '/product-catalog.js': 'product-catalog.js', '/lucide.js': 'node_modules/lucide/dist/umd/lucide.min.js',
-    '/heic2any.js': 'node_modules/heic2any/dist/heic2any.min.js' };
+    '/operations-admin.js': 'operations-admin.js',
+    '/print-admin.js': 'print-admin.js', '/commerce-admin.js': 'commerce-admin.js', '/product-catalog.js': 'product-catalog.js', '/lucide.js': 'node_modules/lucide/dist/umd/lucide.min.js',
+    '/heic2any.js': 'node_modules/heic2any/dist/heic2any.min.js', '/heic-worker.js': 'node_modules/heic2any/dist/heic2any.min.js' };
   if (request.method === 'GET' && Object.hasOwn(staticAssets, requestUrl.pathname)) {
-    const script = await readFile(path.join(projectDir, staticAssets[requestUrl.pathname]));
+    // The fixed allowlist is explicitly traced in next.config.ts, never user paths.
+    const script = requestUrl.pathname === '/product-catalog.js'
+      ? await catalogScript(db)
+      : ['/heic2any.js','/heic-worker.js'].includes(requestUrl.pathname)
+      ? await heicAsset(requestUrl.pathname === '/heic-worker.js')
+      : await readFile(path.join(/* turbopackIgnore: true */ projectDir, staticAssets[requestUrl.pathname]));
     response.writeHead(200, {
       'content-type': requestUrl.pathname.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8',
       'cache-control': 'no-store',
@@ -236,8 +255,10 @@ async function handleRequest(request, response) {
     });
     return response.end(script);
   }
-  if (request.method === 'GET' && ['/', '/index.html', '/admin/print'].includes(requestUrl.pathname)) {
-    const html = await readFile(path.join(projectDir, requestUrl.pathname === '/admin/print' ? 'print-admin.html' : 'index.html'));
+  if (request.method === 'GET' && ['/', '/index.html', '/admin', '/admin/print', '/admin/orders'].includes(requestUrl.pathname)) {
+    const html = requestUrl.pathname === '/admin' ? await readFile(path.join(projectDir, 'operations-admin.html')) : requestUrl.pathname === '/admin/orders' ? await readFile(path.join(projectDir, 'commerce-admin.html')) : requestUrl.pathname === '/admin/print'
+      ? await readFile(path.join(projectDir, 'print-admin.html'))
+      : await readFile(path.join(projectDir, 'index.html'));
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
@@ -249,16 +270,18 @@ async function handleRequest(request, response) {
   sendJson(response, 404, { error: 'Not found.' });
 }
 
-createServer((request, response) => {
-  handleRequest(request, response).catch((error) => {
-    const statusCode = error instanceof HttpError || error instanceof PhotoError ? error.statusCode : 500;
+export function serveRequest(request, response) {
+  return handleRequest(request, response).catch((error) => {
+    const statusCode = error instanceof HttpError || error instanceof PhotoError || error.name === 'EnvironmentError' ? error.statusCode : 500;
     if (statusCode >= 500) console.error(`Request failed (${error.type || error.name || 'Error'}).`);
     sendJson(response, statusCode, {
-      error: error instanceof HttpError || error instanceof PhotoError ? error.message : 'Unable to process your request.',
+      error: error instanceof HttpError || error instanceof PhotoError || error.name === 'EnvironmentError' ? error.message : 'Unable to process your request.',
       code: error.code,
     });
   });
-}).listen(port, host, () => {
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) createServer(serveRequest).listen(port, host, () => {
   console.info(`Goodcompany server listening on http://${host}:${port}`);
   if (!stripe) console.info('Stripe secret key is missing; checkout requests will be disabled.');
   if (process.env.GALLERY_WORKER_ENABLED !== 'false') startGalleryWorker();

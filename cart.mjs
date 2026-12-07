@@ -35,12 +35,13 @@ function operation(body, checkout = false) {
     throw new PhotoError('A mutation UUID and current cart revision are required.', 400, 'invalid_cart');
   }
   if (!checkout) {
-    if (!['add', 'update', 'remove', 'replace'].includes(body.type)) throw new PhotoError('Invalid cart operation.', 400, 'invalid_cart');
+    if (!['add', 'update', 'remove', 'replace', 'add_bundle'].includes(body.type)) throw new PhotoError('Invalid cart operation.', 400, 'invalid_cart');
     if (['update', 'remove'].includes(body.type) && !UUID.test(body.itemId ?? '')) throw new PhotoError('Invalid cart item.', 400, 'invalid_cart');
     if (['add', 'update'].includes(body.type) && (!body.item || typeof body.item !== 'object' || Array.isArray(body.item))) {
       throw new PhotoError('Invalid cart item.', 400, 'invalid_cart');
     }
     if (body.type === 'replace' && (!Array.isArray(body.items) || body.items.length > 30)) throw new PhotoError('Invalid cart items.', 400, 'invalid_cart');
+    if (body.type === 'add_bundle' && (!Array.isArray(body.items) || ![2,3].includes(body.items.length))) throw new PhotoError('Choose two or three artwork versions.', 400, 'invalid_cart');
   }
   // Pass the original operation to the receipt ledger; reusing a UUID with even
   // different ignored client fields must not silently become a different write.
@@ -111,13 +112,15 @@ function checkoutOrder(order) {
     .map(byte => String.fromCharCode(97 + byte % 26)).join('');
   return {
     id: order.id, sessionId: order.session_id, cartId: order.cart_id,
+    checkoutAttemptId: order.checkoutAttemptId || null,
     customerId: order.customer_id, cartRevision: order.cart_revision,
     currency: order.currency, status: order.status, items: order.items,
     stripeSessionId: order.stripe_session_id ?? null,
     checkoutExpired: order.checkout_expired ?? false,
     checkoutState: order.status === 'paid' ? 'completed' : order.checkout_expired ? 'expired' : order.stripe_session_id ? 'open' : 'pending',
     checkoutIdentifier: `goodcompany_web_${suffix}`,
-    checkoutMetadata: { storefront: 'goodcompanyart', gallery_order_id: order.id, cart_id: order.cart_id,
+    checkoutMetadata: { storefront: 'goodcompanyart', orderId: order.id, gallery_order_id: order.id, cart_id: order.cart_id,
+      ...(order.checkoutAttemptId ? { checkout_attempt_id: order.checkoutAttemptId } : {}),
       cart_revision: String(order.cart_revision) },
     retentionRequiredUntil: order.retention_required_until ?? null,
     subtotalCents: order.subtotal_cents, discountCents: order.discount_cents,

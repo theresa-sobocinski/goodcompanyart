@@ -3,10 +3,17 @@ import { createClient } from '@supabase/supabase-js';
 import { processPhoto, PhotoError, MAX_PHOTO_BYTES } from './photo-processing.mjs';
 import { providerReady } from './artwork-provider.mjs';
 import { getCart, mutateCart, claimCart } from './cart.mjs';
+import { assertSupabaseEnvironment } from './environment.mjs';
+import { personalizationCatalog, initialDesigns } from './artwork-templates.mjs';
+import { beginDirectUpload, finishDirectUpload } from './direct-photo-upload.mjs';
+import { queueAnalytics } from './analytics.mjs';
 
 export const EVENTS = new Set(['photo_upload_started','photo_upload_completed','photo_upload_failed',
   'photo_validation_failed','preview_generation_started','preview_generation_completed','preview_generation_failed',
-  'gallery_viewed','artwork_favorited','personalized_artwork_added_to_cart','additional_pet_added']);
+  'gallery_viewed','artwork_favorited','personalized_artwork_added_to_cart','additional_pet_added',
+  'generation_requested','generation_completed','generation_failed','generation_cache_hit',
+  'additional_preview_requested','artwork_regenerated','product_viewed','generation_limit_reached',
+  'size_selected','frame_selected','bundle_builder_opened','upsell_clicked','checkout_failed']);
 export const DESIGN_IDS = new Set(['oil','character','sketchbook'].flatMap(style => Array.from({ length: 6 }, (_, index) => `${style}-${index}`)));
 export const config = {
   promptVersion: process.env.ARTWORK_PROMPT_VERSION || 'pet-portrait-v2',
@@ -17,8 +24,11 @@ export const config = {
   dailyQuota: Number(process.env.GENERATION_DAILY_SESSION_QUOTA || 6),
   lifetimeQuota: Number(process.env.GENERATION_SESSION_QUOTA || 12),
 };
-export const db = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-  ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
+assertSupabaseEnvironment();
+const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseSecret = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+export const db = supabaseUrl && supabaseSecret
+  ? createClient(supabaseUrl, supabaseSecret, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function requireGallery() {
@@ -30,9 +40,11 @@ export function requireGallery() {
 export function checked(result) {
   if (result.error) {
     const message = result.error.message || '';
-    if (/generation_limit|photo_limit|retry_unavailable/.test(message)) {
+    if (/generation_limit|photo_limit|retry_unavailable|preview_limit|regeneration_limit|daily_request_limit|session_budget_limit|daily_budget_limit/.test(message)) {
       throw new PhotoError('Generation limit reached. Your uploaded photo and existing artwork are saved.', 429, 'generation_limit_reached');
     }
+    if (/template_unavailable/.test(message)) throw new PhotoError('This artwork design is not approved for personalization yet.', 409, 'template_unavailable');
+    if (/idempotency_conflict/.test(message)) throw new PhotoError('This request belongs to a different selection.', 409, 'idempotency_conflict');
     if (/photo_unavailable/.test(message)) throw new PhotoError('This photo is not ready for artwork.', 409);
     throw new PhotoError('Your request could not be saved. Please try again.', 503, 'upload_failed');
   }
@@ -74,34 +86,55 @@ export async function guestSession(request, response, create = false) {
 
 export async function signed(bucket, storagePath) {
   if (!storagePath) return null;
-  return checked(await db.storage.from(bucket).createSignedUrl(storagePath, 300)).signedUrl;
+  const result = await db.storage.from(bucket).createSignedUrl(storagePath, 300);
+  // A missing individual preview must not prevent restoration of the whole gallery.
+  return result.error ? null : result.data?.signedUrl || null;
 }
 
-export async function ownedPhoto(sessionId, photoId) {
+async function galleryOwners(session) {
+  if (!session.customer_id) return [session.id];
+  const sessions = checked(await db.from('guest_sessions').select('id').eq('customer_id', session.customer_id));
+  return [...new Set([session.id, ...sessions.map(item => item.id)])];
+}
+
+export async function ownedPhoto(sessionId, photoId, owners = [sessionId]) {
   if (!UUID.test(photoId || '')) throw new PhotoError('Photo not found.', 404);
-  const photo = checked(await db.from('pet_photos').select('*').eq('id', photoId).eq('session_id', sessionId).maybeSingle());
+  const query = db.from('pet_photos').select('*').eq('id', photoId);
+  const photo = checked(await (owners.length === 1 ? query.eq('session_id', sessionId) : query.in('session_id', owners)).maybeSingle());
   if (!photo) throw new PhotoError('Photo not found.', 404);
   return photo;
 }
 
-export async function ownedArtwork(sessionId, artworkId) {
+export async function ownedArtwork(sessionId, artworkId, owners = [sessionId]) {
   if (!UUID.test(artworkId || '')) throw new PhotoError('Artwork not found.', 404);
-  const artwork = checked(await db.from('artworks').select('*').eq('id', artworkId).eq('session_id', sessionId).maybeSingle());
+  const query = db.from('artworks').select('*').eq('id', artworkId);
+  const artwork = checked(await (owners.length === 1 ? query.eq('session_id', sessionId) : query.in('session_id', owners)).maybeSingle());
   if (!artwork) throw new PhotoError('Artwork not found.', 404);
   return artwork;
 }
 
-export async function track(sessionId, eventName, artworkId = null) {
-  if (!EVENTS.has(eventName)) return;
-  checked(await db.from('analytics_events').insert({ session_id: sessionId, event_name: eventName, artwork_id: artworkId }));
+export async function track(sessionId, eventName, artworkId = null, metadata = {}) {
+  // Optional analytics is never a prerequisite for upload, generation or carts.
+  // These events have transactional database triggers, not best-effort hooks.
+  if (['generation_completed','generation_failed','photo_upload_completed','personalized_artwork_added_to_cart'].includes(eventName)) return;
+  await queueAnalytics(db, sessionId, eventName, metadata,
+    artworkId && ['generation_requested','generation_cache_hit','artwork_regenerated'].includes(eventName) ? `${eventName}:${artworkId}` : null);
 }
 
 export async function gallerySnapshot(session) {
-  const pets = checked(await db.from('pets').select('id,name,species,created_at').eq('session_id', session.id).order('created_at'));
-  const photos = checked(await db.from('pet_photos').select('id,pet_id,thumbnail_storage_path,validation_status,warnings,error_code,error_message,created_at').eq('session_id', session.id).order('created_at'));
-  const artworks = checked(await db.from('artworks').select('id,pet_id,pet_photo_id,design_id,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts').eq('session_id', session.id).order('created_at'));
-  const favorites = checked(await db.from('favorites').select('artwork_id').eq('session_id', session.id));
+  const owners = await galleryOwners(session);
+  const scope = query => owners.length === 1 ? query.eq('session_id', session.id) : query.in('session_id', owners);
+  const pets = checked(await scope(db.from('pets').select('id,name,species,created_at')).order('created_at'));
+  const photos = checked(await scope(db.from('pet_photos').select('id,pet_id,thumbnail_storage_path,validation_status,warnings,error_code,error_message,created_at')).order('created_at'));
+  const artworks = checked(await scope(db.from('artworks').select('id,pet_id,pet_photo_id,design_id,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts,template_id,regeneration_index,created_at')).order('created_at'));
+  const favorites = checked(await scope(db.from('favorites').select('artwork_id')));
+  const catalog = await personalizationCatalog(db, checked, signed);
   return {
+    analyticsIdentity: { sessionId: session.id, customerId: session.customer_id || null },
+    templates: catalog.templates, personalization: { initialPreviews: catalog.settings.initial_previews,
+      additionalPreviews: catalog.settings.additional_previews, regenerations: catalog.settings.regenerations,
+      maxAttempts: catalog.settings.max_attempts, maxPhotoBytes: MAX_PHOTO_BYTES, directUploads: true,
+      generationReady: providerReady() && catalog.templates.length > 0 },
     pets, activePetId: session.active_pet_id, persistentCart: await getCart(db, session),
     photos: await Promise.all(photos.map(async ({ thumbnail_storage_path, ...photo }) => ({ ...photo, thumbnailUrl: await signed('pet-photos', thumbnail_storage_path) }))),
     artworks: await Promise.all(artworks.map(async ({ preview_storage_path, print_source, ...artwork }) => ({ ...artwork, artworkVersionId: print_source?.versionId ?? null,
@@ -139,11 +172,26 @@ export async function uploadPhoto(session, bytes, name) {
   }
 }
 
-export async function queueArtwork(sessionId, photoId, designId) {
-  if (!DESIGN_IDS.has(designId)) throw new PhotoError('Design not found.', 404);
-  return checked(await db.rpc('queue_artwork', { owner_id: sessionId, photo_uuid: photoId, design: designId,
-    version: config.promptVersion, model: config.model, max_cost: config.maxCost, daily_budget: config.dailyBudget,
-    daily_quota: config.dailyQuota, lifetime_quota: config.lifetimeQuota }).single());
+export async function queueArtwork(sessionId, photoId, designId, requestId = null, regenerate = false) {
+  if (typeof designId !== 'string' || !designId || designId.length > 120) throw new PhotoError('Design not found.', 404);
+  if (requestId && !UUID.test(requestId)) throw new PhotoError('Invalid generation request.', 400);
+  let artwork;
+  try {
+    artwork = checked(await db.rpc('queue_personalized_artwork', { owner_id: sessionId,
+      photo_uuid: photoId, design: designId, request_uuid: requestId, regenerate }).single());
+  } catch (error) {
+    if (error.code === 'generation_limit_reached') await track(sessionId, 'generation_limit_reached').catch(() => {});
+    throw error;
+  }
+  await track(sessionId, 'generation_requested', artwork.id, { design_id: designId }).catch(() => {});
+  if (artwork.generation_status === 'ready') await track(sessionId, 'generation_cache_hit', artwork.id).catch(() => {});
+  return artwork;
+}
+
+function publicArtworkJob(artwork) {
+  return Object.fromEntries(['id','pet_id','pet_photo_id','design_id','template_id','prompt_version',
+    'generation_model','generation_status','attempts','retry_safe','error_message','regeneration_index',
+    'created_at','completed_at'].filter(key => Object.hasOwn(artwork, key)).map(key => [key, artwork[key]]));
 }
 
 export async function handleGalleryRequest(request, response, url, { readBody, sendJson }) {
@@ -165,7 +213,6 @@ export async function handleGalleryRequest(request, response, url, { readBody, s
     sendJson(response, 200, { cart: await getCart(db, replacement) }); return true;
   }
   if (request.method === 'POST' && url.pathname === '/api/gallery/photos') {
-    if (!providerReady()) throw new PhotoError('Photo validation and artwork generation are not configured yet.', 503, 'upload_failed');
     await rateLimit(`upload:${request.socket.remoteAddress}`, 12);
     await track(session.id, 'photo_upload_started');
     try {
@@ -180,33 +227,64 @@ export async function handleGalleryRequest(request, response, url, { readBody, s
   let body;
   try { body = JSON.parse((await readBody(request)).toString()); }
   catch { throw new PhotoError('Invalid request.', 400); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new PhotoError('Invalid request.', 400);
+  if (request.method === 'POST' && url.pathname === '/api/gallery/uploads') {
+    await rateLimit(`upload:${request.socket.remoteAddress}`, 12);
+    await track(session.id, 'photo_upload_started');
+    sendJson(response, 201, await beginDirectUpload(db, session, body, { maxBytes: MAX_PHOTO_BYTES, checked })); return true;
+  }
+  if (request.method === 'POST' && url.pathname === '/api/gallery/uploads/complete') {
+    try {
+      const photo = await finishDirectUpload(db, session, body.uploadId, { maxBytes: MAX_PHOTO_BYTES, uploadPhoto, checked });
+      sendJson(response, 201, { photoId: photo.id, petId: photo.pet_id, status: photo.validation_status });
+    } catch (error) { await track(session.id, 'photo_upload_failed'); throw error; }
+    return true;
+  }
   if (request.method === 'POST' && url.pathname === '/api/gallery/generate') {
-    await ownedPhoto(session.id, body.photoId);
-    const designs = body.initial ? (body.designId ? [body.designId] : ['oil-0','character-0','sketchbook-0']) : [body.designId];
+    await ownedPhoto(session.id, body.photoId, await galleryOwners(session));
+    const catalog = body.initial ? await personalizationCatalog(db, checked, signed) : null;
+    const designs = body.initial ? initialDesigns(catalog.settings, catalog.templates, body.designId) : [body.designId];
     const artworks = [];
-    for (const design of designs) artworks.push(await queueArtwork(session.id, body.photoId, design));
-    sendJson(response, 202, { artworks }); return true;
+    const errors = [];
+    for (const design of designs) {
+      try { artworks.push(await queueArtwork(session.id, body.photoId, design, body.initial ? null : body.requestId)); }
+      catch (error) { if (!body.initial) throw error; errors.push({ designId: design, message: error.message }); }
+    }
+    if (!body.initial) await track(session.id, 'additional_preview_requested');
+    if (!artworks.length && errors.length) throw new PhotoError(errors[0].message, 429, 'generation_limit_reached');
+    sendJson(response, 202, { artworks: artworks.map(publicArtworkJob), errors }); return true;
+  }
+  if (request.method === 'POST' && url.pathname === '/api/gallery/regenerate') {
+    const original = await ownedArtwork(session.id, body.artworkId, await galleryOwners(session));
+    if (original.generation_status !== 'ready' || !UUID.test(body.requestId || '')) throw new PhotoError('Select completed artwork before regenerating.', 409);
+    const artwork = await queueArtwork(session.id, original.pet_photo_id, original.design_id, body.requestId, true);
+    await track(session.id, 'artwork_regenerated', artwork.id);
+    sendJson(response, 202, { artwork: publicArtworkJob(artwork) }); return true;
   }
   if (request.method === 'POST' && url.pathname === '/api/gallery/retry') {
-    await ownedArtwork(session.id, body.artworkId);
-    const artwork = checked(await db.rpc('retry_artwork', { owner_id: session.id, artwork_uuid: body.artworkId, max_cost: config.maxCost, daily_budget: config.dailyBudget }).single());
-    sendJson(response, 202, { artwork }); return true;
+    const original = await ownedArtwork(session.id, body.artworkId, await galleryOwners(session));
+    const artwork = checked(await db.rpc('retry_artwork', { owner_id: original.session_id, artwork_uuid: body.artworkId, max_cost: config.maxCost, daily_budget: config.dailyBudget }).single());
+    sendJson(response, 202, { artwork: publicArtworkJob(artwork) }); return true;
   }
   if (request.method === 'PUT' && url.pathname === '/api/gallery/cart') {
-    sendJson(response, 200, await mutateCart(db, session, body)); return true;
+    const cart = await mutateCart(db, session, body);
+    if (body.type === 'add') await track(session.id, 'personalized_artwork_added_to_cart', body.item?.artworkId || null).catch(() => {});
+    sendJson(response, 200, cart); return true;
   }
   if (request.method === 'PUT' && url.pathname === '/api/gallery/active-pet') {
-    const pet = checked(await db.from('pets').select('id').eq('id', body.petId).eq('session_id', session.id).maybeSingle());
+    const owners = await galleryOwners(session);
+    const query = db.from('pets').select('id').eq('id', body.petId);
+    const pet = checked(await (owners.length === 1 ? query.eq('session_id', session.id) : query.in('session_id', owners)).maybeSingle());
     if (!pet) throw new PhotoError('Pet not found.', 404);
     checked(await db.from('guest_sessions').update({ active_pet_id: pet.id }).eq('id', session.id));
     sendJson(response, 200, { saved: true }); return true;
   }
   if (request.method === 'PUT' && url.pathname === '/api/gallery/favorite') {
-    await ownedArtwork(session.id, body.artworkId);
+    const artwork = await ownedArtwork(session.id, body.artworkId, await galleryOwners(session));
     if (body.favorite) {
-      checked(await db.from('favorites').upsert({ session_id: session.id, artwork_id: body.artworkId }));
+      checked(await db.from('favorites').upsert({ session_id: artwork.session_id, artwork_id: body.artworkId }));
       await track(session.id, 'artwork_favorited', body.artworkId);
-    } else checked(await db.from('favorites').delete().eq('session_id', session.id).eq('artwork_id', body.artworkId));
+    } else checked(await db.from('favorites').delete().eq('session_id', artwork.session_id).eq('artwork_id', body.artworkId));
     sendJson(response, 200, { saved: true }); return true;
   }
   if (request.method === 'POST' && url.pathname === '/api/gallery/claim') {
@@ -225,13 +303,8 @@ export async function handleGalleryRequest(request, response, url, { readBody, s
     sendJson(response, 200, { linked: true, cart }); return true;
   }
   if (request.method === 'POST' && url.pathname === '/api/gallery/events') {
-    if (['cart_restored','cart_viewed','begin_checkout','checkout_abandoned'].includes(body.event)) {
-      checked(await db.rpc('cart_analytics', { owner_id: session.id, event: body.event }));
-    } else {
-      if (!['gallery_viewed','personalized_artwork_added_to_cart'].includes(body.event)) throw new PhotoError('Invalid event.', 400);
-      if (body.artworkId) await ownedArtwork(session.id, body.artworkId);
-      await track(session.id, body.event, body.artworkId || null);
-    }
+    if (!['cart_restored','cart_viewed','begin_checkout','checkout_abandoned','gallery_viewed','product_viewed','size_selected','frame_selected','bundle_builder_opened','upsell_clicked','checkout_failed'].includes(body.event)) throw new PhotoError('Invalid event.', 400);
+    await track(session.id, body.event);
     sendJson(response, 202, { recorded: true }); return true;
   }
   throw new PhotoError('Not found.', 404);

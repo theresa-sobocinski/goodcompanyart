@@ -109,7 +109,7 @@ test('checkout output keeps server-only immutable paths; Stripe handles remainde
   assert.equal(order.checkoutState, 'pending');
   assert.match(order.checkoutIdentifier, /^goodcompany_web_[a-z]{8}$/);
   assert.equal((await snapshotCheckout(db, session, { mutationId: randomUUID(), revision: 1 })).checkoutIdentifier, order.checkoutIdentifier);
-  assert.deepEqual(order.checkoutMetadata, { storefront: 'goodcompanyart', gallery_order_id: raw.id, cart_id: cart.id, cart_revision: '1' });
+  assert.deepEqual(order.checkoutMetadata, { storefront: 'goodcompanyart', orderId: raw.id, gallery_order_id: raw.id, cart_id: cart.id, cart_revision: '1' });
   assert.equal(order.items[0].matConfiguration, item.matConfiguration);
   assert.equal(order.items[0].masterStoragePath, item.masterStoragePath);
   const lines = stripeLineItems(order);

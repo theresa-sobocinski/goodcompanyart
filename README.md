@@ -1,6 +1,74 @@
+# Phase 5 growth and operations
+
+The Next.js `/admin` shell now includes Supabase sign-in, cached business finance,
+order search, protected operations actions and provider console links. Optional
+PostHog/Meta analytics and Resend delivery are disabled until isolated credentials,
+consent, migrations and external verification are configured. No production
+acceptance is claimed from local tests alone.
+
+See [implementation status and blockers](docs/phase-5-report.md),
+[PostHog dashboard and privacy verification setup](docs/phase-5-posthog-setup.md),
+and [transactional communication policy](docs/phase-5-communications.md).
+See [Artelo order flow and safe supplier setup](docs/artelo-order-lifecycle.md)
+for the Orders timeline, cached status worker and signed webhook foundation.
+Supplier tracking and manufacturing remain separately gated and disabled by default.
+Schedule `worker:operations` (every 5–10 minutes) and `worker:analytics` (every
+minute) using your deployment scheduler. Both are bounded run-once scripts.
+
+# Local Stripe sandbox bag testing
+
+For testing the actual photo → frame → bag → Stripe Checkout flow without AI,
+set `STRIPE_SANDBOX_TEST_MODE=true` in the ignored local environment file, with
+`APP_ENV=development`, a loopback HTTP `APP_URL`, and a Stripe **test** key.
+Run `node scripts/stripe-sandbox-listener.mjs`, then start the local server using
+`DOTENV_CONFIG_PATH=.env.local npm run start:legacy`. The helper privately copies
+the existing test key from the root environment file if needed and saves the CLI
+webhook signing secret; it never prints either value. Keep the listener running.
+
+The site displays a test-mode banner. Save a photo, select its frame, click
+**Add to bag (test)** and click **Test Stripe Checkout**. Address entry belongs in
+hosted Checkout, not in a separate bag form.
+Use Stripe's documented test card `4242 4242 4242 4242`, a future expiry, and a
+three-digit CVC. Never use a real card. Checkout totals are simulated USD;
+shipping/tax are zero for this isolated diagnostic, not verified retail policies.
+
+Sandbox bags and pinned checkout/webhook receipts persist privately under the
+ignored local state directory, separately from normal Supabase carts/orders.
+Source photos remain in private Supabase storage. No generated artwork, supplier
+approvals, production orders, emails, or fulfillment jobs are fabricated. Signed
+webhooks confirm test payment; the test bag remains available for another test.
+This is a single-process localhost diagnostic, not a deployment feature or proof
+that production commerce is ready. Sandbox mode fails closed for live keys,
+production/preview environments, Vercel, and non-loopback origins. Set the flag
+back to `false` and restart to restore the normal artwork/supplier purchase gates.
+
+# Phase 3 commerce
+
+See [the Phase 3 implementation report](docs/phase-3-report.md) for the new commerce migration, verified local test results, approval-controlled pricing/shipping, protected order operations, and remaining launch blockers. Production payments and manufacturing must remain disabled until separately verified and authorized.
+
 # Goodcompany Art
 
 Interactive storefront for personalized framed pet art.
+
+## Phase 1 foundation
+
+The storefront now runs through **Next.js App Router and TypeScript**. Existing
+HTML, marketing assets, gallery/cart behavior and Node business modules are
+retained behind a server-only compatibility layer; this is not a storefront redesign.
+
+- Local development: `npm run dev` (http://localhost:4242).
+- Production build/start: `npm run build` then `npm start`.
+- TypeScript: `npm run typecheck`.
+- Regression suites: `npm test`, `npm run test:browser` (legacy adapter),
+  `npm run test:next` (build first).
+- Direct Supabase instructions: [docs/supabase-setup.md](docs/supabase-setup.md).
+- Status and implementation report: [docs/phase-1-report.md](docs/phase-1-report.md).
+- Personalization implementation, limits, tests and launch blockers:
+    [docs/phase-2-report.md](docs/phase-2-report.md).
+
+Hosted migrations and credentials must be connected before private photo uploads
+work. Artelo mappings remain unverified and checkout fails closed for those
+configurations. Production payments/manufacturing are disabled by default.
 
 ## Local Setup
 
@@ -14,7 +82,7 @@ cp .env.example .env
 Add a Stripe **sandbox** key to `STRIPE_SECRET_KEY` in `.env`. Never put keys in source code or share them in chat. The Stripe sandbox has a $7.50 standard shipping rate and a free rate for orders over $99; set their IDs as `STRIPE_SHIPPING_RATE_ID` and `STRIPE_FREE_SHIPPING_RATE_ID`. Start the site with:
 
 ```sh
-npm start
+npm run dev
 ```
 
 Open `http://localhost:4242`. For local webhook testing, run this in another terminal and set the printed signing secret as `STRIPE_WEBHOOK_SECRET` in `.env`:
@@ -44,17 +112,18 @@ Copy the additional variable names from `.env.example` into your existing `.env`
 
 Uploads are disabled until private storage, session secrets, and confirmed provider pricing are configured. No account, email or payment is required for upload. A 180-day HttpOnly/SameSite cookie identifies the guest gallery; clearing it loses access to an unlinked gallery. `POST /api/gallery/claim` accepts a verified Supabase Auth Bearer token and attaches the current gallery to that customer. An existing account UI can call this after verified sign-in; no new sign-in requirement is imposed.
 
-Photos are sniffed from bytes, decoded, orientation-corrected and stripped of EXIF/GPS metadata. The original stored asset is a full-resolution normalized JPEG, not an unmodified camera file. Processed images fit within 1536 px; thumbnails within 240 px. Original landscape, portrait and square compositions are accepted. HEIC/HEIF use libheif decoding; unsupported/corrupt files and images below 128 px are rejected before vision validation. Minor quality issues produce warnings; material pet visibility, multiple-pet and severe-blur failures block generation.
+Photos are sniffed from bytes, decoded and orientation-corrected. Original camera bytes are stored privately at full resolution; processed inputs and thumbnails are stripped of EXIF/GPS metadata. Processed images fit within 1536 px; thumbnails within 240 px. Original landscape, portrait and square compositions are accepted. HEIC/HEIF use libheif decoding; unsupported/corrupt files and images below 128 px are rejected before vision validation. Minor quality issues produce warnings; material pet visibility, multiple-pet and severe-blur failures block generation. Phase 2 uses signed direct-storage upload receipts to avoid serverless request-body limits; actual bytes are still validated server-side before being admitted.
 
 Storage layout:
 
 ```text
-pet-photos/originals/<session>/<photo>.jpg
-pet-photos/processed/<session>/<photo>.jpg
-pet-photos/thumbnails/<session>/<photo>.webp
-artworks/masters/<session>/<artwork>.png
-artworks/previews/<session>/<artwork>.webp
-artworks/print-ready/<order>/<artwork>-<dimensions>.jpg
+pet-photos/<pet>/<photo>/original
+pet-photos/<pet>/<photo>/processed.jpg
+pet-photos/<pet>/<photo>/thumbnail.webp
+pet-photos/quarantine/<session>/<receipt>/source
+artworks/<artwork>/<version>/master.png
+artworks/<artwork>/<version>/preview.webp
+artworks/<artwork>/<version>/thumbnail.webp
 ```
 
 Only owned gallery records are signed. Image URLs expire after five minutes and are refreshed while the page is visible. Local storage contains view preferences, not the cart. Session storage may temporarily retain an unresolved mutation receipt (opaque IDs/configuration only), never photos, signed image URLs or credentials. Server cart records are revalidated against retained artwork versions before Stripe checkout. Changing photos adds a new pet/gallery and does not overwrite previous artwork or orders.
@@ -76,13 +145,13 @@ The additional analytics events are `add_to_cart`, `remove_from_cart`, `cart_res
 
 ## Jobs And Cost Controls
 
-`npm start` runs the web server and worker by default. For a production worker deployment, set `GALLERY_WORKER_ENABLED=false` on the web process and run `npm run worker` separately in a supervised, persistent process. Jobs survive browser refresh and process restart in Postgres. Atomic `FOR UPDATE SKIP LOCKED` claims allow multiple workers without concurrent duplicate jobs.
+`npm start` runs Next.js and does not start background workers. Run `npm run worker` separately in a supervised, persistent process. Jobs survive browser navigation/refresh and are stored in Postgres. Atomic claims enforce global concurrency across worker processes. The legacy Node server may explicitly opt into local workers, but untracked serverless background promises are not used.
 
-Homepage/collection uploads queue three featured styles; product uploads prioritize only the selected design. Other designs require an explicit preview request. Size/frame changes never call generation. Photo content hashes are unique per guest session, and artwork is unique per photo/design/prompt version. Increment `ARTWORK_PROMPT_VERSION` when prompts change; do not mutate purchased masters.
+Homepage/collection uploads queue three approved featured styles; product uploads prioritize the selected design as one of those three. Other designs require an explicit free preview request. Size/frame changes never call generation. Immutable templates store each prompt/model/settings version and approved references; no generic or invented template activates personalization. Matching artwork is cached and new regenerations preserve all earlier versions. See the Phase 2 report for exact server-side settings and approval requirements.
 
-Defaults: 10 photos per guest, 6 new previews per guest/day, 12 lifetime previews, 12 upload requests/IP/hour, 120 gallery mutations/minute, $25 rolling daily provider budget. Generation and validation reserve configurable conservative costs before calling the provider. Actual token usage is settled using configured prices; unresolved calls retain their reservations. These reservations are admission controls, not a guarantee of the provider's final invoice: set provider-side spending limits too.
+Phase 2 defaults: three initial + six additional free previews, two regenerations, 12 successful/pending daily jobs, three globally concurrent jobs, 12-unit session and 25-unit rolling daily cost budgets. Existing photo/API limits remain. Validation and generation reserve costs before calling providers. Returned token usage is priced as an explicitly labeled estimate, not a provider-reported dollar charge; unresolved calls retain reservations. Set provider-side spending limits too.
 
-SDK automatic retries are disabled. Explicit rejected/pre-provider generation failures permit one customer retry without reuploading; ambiguous timeouts/interrupted jobs require operator reconciliation to avoid double billing. A job interrupted for over 20 minutes becomes failed, never silently regenerated. Review the provider dashboard and `cost_reservations` before resolving uncertain jobs. Monitor worker health, oldest queued job, failed validation, reserved/spent costs, and storage usage. Schedule retention/cleanup appropriate to your published policy; retain purchased assets and orders, and remove abandoned partial uploads only after checking their database status.
+SDK automatic retries are disabled. Settled transient pre-provider failures and explicit 429 rejections use bounded durable retries, with three maximum attempts. Ambiguous timeouts/interrupted jobs require operator reconciliation to avoid double billing. A job interrupted for over 20 minutes becomes failed, never silently regenerated. Review provider records and the ledger before resolving unknown jobs. Monitor worker health, queue age and reserved/spent costs; retain purchased assets and remove abandoned uploads only after checking their durable status.
 
 ## Artwork and print fulfillment
 

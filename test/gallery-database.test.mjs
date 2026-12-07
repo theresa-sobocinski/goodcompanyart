@@ -49,7 +49,8 @@ test('real Postgres enforces private galleries, deduplication, quotas and paymen
     assert.equal((await postgres.query('select * from pet_photos')).rows.length, 1);
     await postgres.query("select set_config('request.jwt.claim.sub',$1,false)", [stranger]);
     assert.equal((await postgres.query('select * from pet_photos')).rows.length, 0);
-    assert.equal((await postgres.query('select * from artworks')).rows.length, 0);
+    assert.equal((await postgres.query('select id,pet_id,design_id,generation_status from artworks')).rows.length, 0);
+    await assert.rejects(postgres.query('select generation_parameters from artworks'), /permission denied/);
     await assert.rejects(postgres.query("update pets set name='changed'"), /permission denied/);
     await postgres.exec('reset role');
     const artworkId = concurrent[0].rows[0].id;

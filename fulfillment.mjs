@@ -5,6 +5,8 @@ import { db, checked } from './gallery.mjs';
 import { PRINT_SPEC, printGeometry, visibleArea } from './print-spec.mjs';
 import { loadPrintProfile, renderPrintFile, sha256, validatePrintFile } from './print-renderer.mjs';
 import { ArteloError, arteloDesign, createArteloClient } from './artelo.mjs';
+import { assertSupabaseEnvironment, integrationAllowed } from './environment.mjs';
+import { supplierTrackingConfiguration } from './supplier-lifecycle.mjs';
 
 const bucket = () => db.storage.from('artworks');
 const query = (table, column, id) => db.from(table).select('*').eq(column, id);
@@ -171,6 +173,7 @@ async function supplierImage(client, file, integration) {
 }
 
 async function submitFulfillment(row, client, profile, integration) {
+  gate(integrationAllowed('fulfillment') && row.livemode === true, 'supplier_environment_disabled');
   gate(!row.supplier_integration || row.supplier_integration === integration, 'supplier_integration_mismatch');
   if (row.supplier_order_id) return client.orderStatus(row.supplier_order_id);
   const order = await one('gallery_orders', 'id', row.order_id);
@@ -214,6 +217,13 @@ async function submitFulfillment(row, client, profile, integration) {
 }
 
 async function runSupplier(row, client, profile, integration) {
+  // Once independently enabled, the status worker owns updates for submitted
+  // orders. Avoid two polling sources racing and regressing shipment state.
+  if (row.supplier_order_id && supplierTrackingConfiguration().enabled) {
+    await patchLease('print_fulfillments','order_id',row.order_id,row.lease_token,
+      {next_attempt_at:later(3600),lease_token:null,lease_until:null});
+    return;
+  }
   let changes;
   try {
     const result = await submitFulfillment(row, client, profile, integration);
@@ -260,6 +270,7 @@ async function cleanAbandonedAssets() {
 let running = false;
 export async function runPrintWorkerOnce() {
   if (!db || running) return;
+  assertSupabaseEnvironment();
   running = true;
   try {
     const profile = await loadPrintProfile();
@@ -268,8 +279,9 @@ export async function runPrintWorkerOnce() {
     await cleanAbandonedAssets().catch(() => console.error('Abandoned artwork cleanup failed.'));
     const mode = process.env.ARTELO_MODE;
     const integration = process.env.ARTELO_INTEGRATION_ID;
-    if (!integration || !process.env.ARTELO_API_KEY || process.env.ARTELO_API_PDF_CONFIRMED !== 'true' ||
-        (mode !== 'test' && !(mode === 'live' && process.env.ARTELO_PHYSICAL_QA_APPROVED === 'true'))) return;
+    // Offline print preparation is allowed; never claim supplier rows in dev/test/preview.
+    if (!integrationAllowed('fulfillment') || !integration || !process.env.ARTELO_API_KEY ||
+      process.env.ARTELO_API_PDF_CONFIRMED !== 'true') return;
     const [row] = checked(await db.rpc('claim_print_fulfillment', { supplier_mode: mode }));
     if (row) await runSupplier(row, createArteloClient(process.env.ARTELO_API_KEY), profile, integration);
   } finally { running = false; }

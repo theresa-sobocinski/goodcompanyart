@@ -1,5 +1,7 @@
 import OpenAI, { toFile } from 'openai';
 import { PhotoError } from './photo-processing.mjs';
+import { integrationAllowed } from './environment.mjs';
+import { templatePrompt } from './artwork-templates.mjs';
 
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0, timeout: 180_000 }) : null;
 export const QUALITY_MESSAGES = {
@@ -16,7 +18,7 @@ function price(name) {
 }
 
 export function providerReady() {
-  if (!openai || process.env.AI_PRICING_CONFIRMED !== 'true') return false;
+  if (!openai || !integrationAllowed('generation') || process.env.AI_PRICING_CONFIRMED !== 'true') return false;
   try {
     for (const name of ['VISION_INPUT_USD_PER_MILLION','VISION_OUTPUT_USD_PER_MILLION','IMAGE_TEXT_INPUT_USD_PER_MILLION','IMAGE_INPUT_USD_PER_MILLION','IMAGE_OUTPUT_USD_PER_MILLION']) price(name);
     return true;
@@ -36,6 +38,7 @@ export function validationDecision(result) {
 }
 
 export async function validatePet(bytes) {
+  if (!providerReady()) throw new PhotoError('Artwork generation is not configured safely.', 503);
   const result = await openai.chat.completions.create({
     model: process.env.PHOTO_VALIDATION_MODEL || 'gpt-4o-mini',
     max_completion_tokens: 350,
@@ -52,23 +55,25 @@ export async function validatePet(bytes) {
   });
   if (!result.usage) throw new Error('Validation usage was not returned.');
   const cost = (result.usage.prompt_tokens * price('VISION_INPUT_USD_PER_MILLION') + result.usage.completion_tokens * price('VISION_OUTPUT_USD_PER_MILLION')) / 1_000_000;
-  return { raw: result.choices[0].message.content, usage: result.usage, cost };
+  return { raw: result.choices[0].message.content, usage: { ...result.usage, cost_basis: 'token-rate-estimate' }, cost };
 }
 
-export async function generatePetArtwork(bytes, designId, model) {
-  const [style, variant] = designId.split('-');
-  const styles = { oil: 'a refined traditional oil-painted pet portrait with natural painterly texture',
-    character: 'a distinctive flat-color editorial pet illustration with clean forms',
-    sketchbook: 'an expressive monochrome pencil and ink pet drawing on clean white paper' };
-  const compositions = ['front-facing portrait','gentle three-quarter portrait','relaxed seated portrait','close facial study','quiet contemplative portrait','timeless full portrait'];
+export async function generatePetArtwork(bytes, designId, model, template, references = []) {
+  if (!providerReady()) throw new PhotoError('Artwork generation is not configured safely.', 503);
+  if (!template || references.length !== template.reference_paths?.length) throw new PhotoError('Approved artwork references are required before generation.', 503, 'template_unavailable');
+  const prompt = templatePrompt(template);
+  const images = [await toFile(bytes, 'customer-pet.jpg', { type: 'image/jpeg' })];
+  for (let index = 0; index < references.length; index++) {
+    images.push(await toFile(references[index].bytes, `style-reference-${index}.${references[index].format}`, { type: references[index].mime }));
+  }
   const result = await openai.images.edit({
-    model, image: await toFile(bytes, 'pet.jpg', { type: 'image/jpeg' }),
-    prompt: `Create ${styles[style]}, ${compositions[Number(variant)]}. Preserve the exact pet identity, facial features, coat markings and colors from the source. One pet only. Compose for a 3:4 portrait artwork, centered, with all important facial features and ears safely inside the central 80 percent. Use a plain artwork background. Output only the flat artwork: absolutely no frames, mats, wall backgrounds, room scenes, shadows, mockups, text, logos or watermarks.`,
-    size: '1024x1536', quality: 'high', n: 1,
+    model: template.model, image: images, prompt,
+    size: template.size, quality: template.quality, n: 1,
   });
   if (!result.usage || !result.data?.[0]?.b64_json) throw new Error('Image or usage was not returned.');
   const details = result.usage.input_tokens_details;
   if (!details || !Number.isFinite(details.text_tokens) || !Number.isFinite(details.image_tokens)) throw new Error('Image token details were not returned.');
   const cost = (details.text_tokens * price('IMAGE_TEXT_INPUT_USD_PER_MILLION') + details.image_tokens * price('IMAGE_INPUT_USD_PER_MILLION') + result.usage.output_tokens * price('IMAGE_OUTPUT_USD_PER_MILLION')) / 1_000_000;
-  return { bytes: Buffer.from(result.data[0].b64_json, 'base64'), usage: result.usage, cost };
+  return { bytes: Buffer.from(result.data[0].b64_json, 'base64'), usage: result.usage, cost,
+    costBasis: 'token-rate-estimate', providerRequestId: result._request_id || null };
 }

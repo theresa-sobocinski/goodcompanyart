@@ -5,7 +5,9 @@ import heicConvert from 'heic-convert';
 import heicDecode from 'heic-decode';
 import { sizes, printGeometry } from './print-spec.mjs';
 
-export const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
+const configuredPhotoBytes = Number(process.env.PHOTO_MAX_BYTES || 20 * 1024 * 1024);
+export const MAX_PHOTO_BYTES = Number.isSafeInteger(configuredPhotoBytes) && configuredPhotoBytes > 0
+  && configuredPhotoBytes <= 20 * 1024 * 1024 ? configuredPhotoBytes : 20 * 1024 * 1024;
 export const MAX_PHOTO_PIXELS = 64_000_000;
 export const PRINT_DIMENSIONS = Object.fromEntries(Object.keys(sizes).map(size => {
   const { trimWidth, trimHeight } = printGeometry(size);

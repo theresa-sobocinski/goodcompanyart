@@ -1,6 +1,23 @@
 import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
 
+// App Router initializes the preserved client after React hydration. Wait for
+// the client object, not gallery network completion (which tests may delay).
+test.beforeEach(async ({ page, context }) => {
+  const waitForClient = target => {
+    for (const method of ['goto', 'reload']) {
+      const navigate = target[method].bind(target);
+      target[method] = async (...args) => {
+        const response = await navigate(...args);
+        await target.waitForFunction(() => Boolean(window.goodcompanyGallery));
+        return response;
+      };
+    }
+  };
+  waitForClient(page);
+  context.on('page', waitForClient);
+});
+
 const petId = '11111111-1111-4111-8111-111111111111';
 const photoId = '22222222-2222-4222-8222-222222222222';
 const artworkId = '33333333-3333-4333-8333-333333333333';
@@ -8,6 +25,19 @@ const petTwo = '44444444-4444-4444-8444-444444444444';
 const photoTwo = '55555555-5555-4555-8555-555555555555';
 
 async function fixture(page, options = {}) {
+  // Approved supplier configuration is fixture evidence, never an offline
+  // marketing fallback. Keep the real client verification gate in operation.
+  await page.context().route('**/product-catalog.js', async route => {
+    expect(new URL(route.request().url()).hostname).toBe('127.0.0.1');
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `${await response.text()}\n;((base) => {
+      globalThis.goodcompanyCatalog = { ...base, purchasingVerified: true,
+        settings: { ...base.settings, shippingVerified: true, bundlePrices: [] },
+        variants: base.variants.map((variant, index) => ({ ...variant, id: 'fixture-variant-' + index,
+          frameTier: 'standard', available: true, purchasingVerified: true, supplierMappingVerified: true,
+          productSpecifications: { paperType: 'Supplier-verified fixture paper', physicalMatIncluded: false } })) };
+    })(globalThis.goodcompanyCatalog);` });
+  });
   const bytes = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#aaccaa' } }).jpeg().toBuffer();
   const thumbnail = `data:image/jpeg;base64,${bytes.toString('base64')}`;
   const cart = { id: '66666666-6666-4666-8666-666666666666', revision: 0, currency: 'usd', items: [], subtotalCents: 0, discountCents: 0, totalCents: 0, notices: [],
@@ -21,6 +51,11 @@ async function fixture(page, options = {}) {
   const recalculate = () => {
     cart.subtotalCents = cart.items.reduce((sum, item) => sum + item.unitPriceCents * item.quantity, 0);
     cart.totalCents = cart.subtotalCents - cart.discountCents;
+    cart.shippingVerified = true;
+    cart.shippingCents = cart.totalCents >= 9900 ? 0 : 750;
+    cart.estimatedTotalCents = cart.totalCents + cart.shippingCents;
+    cart.freeShippingRemainingCents = Math.max(0, 9900 - cart.totalCents);
+    cart.taxCents = null;
     gallery.cart = cart.items;
   };
   const seed = (overrides = {}) => {
@@ -120,7 +155,12 @@ async function fixture(page, options = {}) {
       Object.assign(gallery, { pets: [], photos: [], artworks: [], activePetId: null, cart: [] });
       result = { cart };
     }
-    else if (url.pathname.endsWith('/events')) events.push(body.event);
+    else if (url.pathname.endsWith('/events')) {
+      expect(Object.keys(body)).toEqual(['event']);
+      expect(['gallery_viewed', 'product_viewed', 'cart_viewed', 'cart_restored', 'begin_checkout', 'checkout_abandoned',
+        'size_selected', 'frame_selected', 'bundle_builder_opened', 'upsell_clicked']).toContain(body.event);
+      events.push(body.event);
+    }
     else if (url.pathname.endsWith('/active-pet')) gallery.activePetId = body.petId;
     else if (url.pathname.endsWith('/favorite')) gallery.artworks.find(artwork => artwork.id === body.artworkId).favorite = body.favorite;
     else if (url.pathname.endsWith('/retry')) gallery.artworks.find(artwork => artwork.id === body.artworkId).generation_status = 'queued';
@@ -446,7 +486,7 @@ test('unavailable selections remain visible without art substitution and can be 
   expect(generations).toHaveLength(0);
 });
 
-test('cancel restores only canonical cart and checkout retries send only a stable mutation UUID/revision', async ({ page }) => {
+test('cancel restores canonical cart and checkout retries send a stable identity and eligible destination', async ({ page }) => {
   const { seed, cart, operations, events } = await fixture(page);
   seed();
   const checkouts = [];

@@ -20,9 +20,16 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
   const sessions = [{ id: ownerId, token_hash: createHash('sha256').update(token).digest('hex'), cart: [], active_pet_id: null, expires_at: '2099-01-01T00:00:00Z' }];
   const tables = { guest_sessions: sessions, pets: [{ id: photoId, session_id: ownerId, name: 'Pet' }],
     pet_photos: [{ id: photoId, pet_id: photoId, session_id: ownerId, thumbnail_storage_path: `thumbnails/${ownerId}/photo.webp`, validation_status: 'valid' }],
-    artworks: [{ id: artId, pet_id: photoId, pet_photo_id: photoId, session_id: ownerId, design_id: 'oil-0', preview_storage_path: `previews/${ownerId}/art.webp`, generation_status: 'ready' }], favorites: [] };
+    artworks: [{ id: artId, pet_id: photoId, pet_photo_id: photoId, session_id: ownerId, design_id: 'oil-0', preview_storage_path: `previews/${ownerId}/art.webp`, generation_status: 'ready' }], favorites: [],
+    personalization_settings: [{ singleton: true, initial_previews: 3, additional_previews: 6, regenerations: 2,
+      initial_design_ids: ['oil-0','character-0','sketchbook-0'] }],
+    artwork_templates: ['oil-0','character-0','sketchbook-0','oil-1'].map(design_id => ({
+      design_id, style_id: design_id.split('-')[0], active: true, approved_at: '2026-01-01T00:00:00Z',
+      sample_path: null, featured: design_id.endsWith('-0') })),
+    designs: [], art_styles: [], themes: [], design_themes: [] };
   const signedPaths = [];
   let queued = 0;
+  const queuedRequests = [];
   const storage = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
     response.setHeader('content-type', 'application/json');
@@ -33,11 +40,19 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
       return response.end(JSON.stringify({ message: 'artwork_not_found' }));
     }
     if (url.pathname.includes('/rpc/queue_artwork')) { queued += 1; return response.end('{}'); }
+    if (url.pathname.includes('/rpc/queue_personalized_artwork')) {
+      let body = ''; for await (const chunk of request) body += chunk;
+      const input = JSON.parse(body); queuedRequests.push(input); queued++;
+      return response.end(JSON.stringify({ id: artId, design_id: input.design, generation_status: 'queued',
+        generation_parameters: { base_prompt: 'SECRET PROMPT', reference_paths: ['private/reference.png'] },
+        master_storage_path: 'private/master.png', provider_request_id: 'private-provider-id' }));
+    }
     if (url.pathname.includes('/storage/v1/object/sign/')) {
       signedPaths.push(url.pathname);
       return response.end(JSON.stringify({ signedURL: `/object/sign/${url.pathname.split('/sign/')[1]}?token=fixture` }));
     }
     const table = url.pathname.split('/').at(-1);
+    if (table === 'personalization_settings') return response.end(JSON.stringify(tables.personalization_settings[0]));
     if (request.method === 'POST' && table === 'guest_sessions') {
       let body = ''; for await (const chunk of request) body += chunk;
       const session = { ...JSON.parse(body), id: foreignId, cart: [], active_pet_id: null, expires_at: '2099-01-01T00:00:00Z' };
@@ -65,7 +80,13 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
     const ownerGallery = await owner.json();
     assert.equal(ownerGallery.photos.length, 1);
     assert.equal(ownerGallery.artworks.length, 1);
+    assert.equal(ownerGallery.personalization.generationReady, false);
     assert.equal(signedPaths.length, 2);
+    const malformedPhoto = await fetch(`${origin}/api/gallery/photos`, { method: 'POST',
+      headers: { cookie: `gc_session=${token}`, origin, 'content-type': 'application/octet-stream' },
+      body: Buffer.from('not an image') });
+    // Storage no longer requires AI; byte validation still rejects invalid images.
+    assert.equal(malformedPhoto.status, 415);
     const guest = await fetch(`${origin}/api/gallery`);
     assert.equal(guest.status, 200);
     const cookie = guest.headers.get('set-cookie');
@@ -82,6 +103,24 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
       headers: { cookie: `gc_session=${token}`, origin: 'https://another-store.test', 'content-type': 'application/json' }, body: '{}' });
     assert.equal(csrf.status, 403);
     assert.equal(signedPaths.length, 2);
+    const initial = await fetch(`${origin}/api/gallery/generate`, { method: 'POST',
+      headers: { cookie: `gc_session=${token}`, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ photoId, initial: true, designId: 'oil-1' }) });
+    assert.equal(initial.status, 202);
+    const initialResult = await initial.json();
+    assert.deepEqual(initialResult.artworks.map(item => item.design_id), ['oil-1','character-0','sketchbook-0']);
+    assert.doesNotMatch(JSON.stringify(initialResult), /SECRET|private|generation_parameters|master_storage_path/);
+    assert.equal(queued, 3);
+    assert.ok(queuedRequests.every(input => input.owner_id === ownerId && input.photo_uuid === photoId && !input.regenerate));
+    const onDemand = await fetch(`${origin}/api/gallery/generate`, { method: 'POST',
+      headers: { cookie: `gc_session=${token}`, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ photoId, designId: 'oil-0' }) });
+    assert.equal(onDemand.status, 202);
+    assert.equal(queued, 4);
+    const invalid = await fetch(`${origin}/api/gallery/generate`, { method: 'POST',
+      headers: { cookie: `gc_session=${token}`, origin, 'content-type': 'application/json' }, body: 'null' });
+    assert.equal(invalid.status, 400);
+    assert.equal(queued, 4);
   } finally {
     child.kill('SIGTERM'); await once(child, 'exit');
     await new Promise(resolve => storage.close(resolve));
