@@ -57,6 +57,8 @@
     const cards = groups.map(name => {
       const examples = setExamples(name);
       if (examples.length < 3) return '';
+      const definition = curatedFormats.find(set => set.category === name && set.designIds.length === 3);
+      if (state.page === 'home' && (!definition || !visibleFormat(definition))) return '';
       const bundle = approvedBundle(3);
       const price = bundle ? `<p class="gc-set-price">${cartMoney(bundle.priceCents)} <span>· 3 framed prints</span></p>` : '';
       return `<article class="gc-set-card ${single ? 'gc-set-feature' : ''}"><figure class="gc-set-visual">${galleryRoom(examples, state.frame)}<figcaption>Illustrative gallery arrangement</figcaption></figure><div class="gc-set-copy"><p class="gc-eyebrow">THE GALLERY COLLECTION</p><h${single ? '2' : '3'}>${esc(name)} Set</h${single ? '2' : '3'}><p>Three complementary artworks featuring your pet.</p>${price}<button class="primary" data-curated-set="${esc(name)}">Personalize the set <span aria-hidden="true">→</span></button><span class="small gc-set-reassurance">Upload once. Preview before you buy.</span></div></article>`;
@@ -89,46 +91,94 @@
     grid.insertAdjacentHTML('afterend', feature);
     section.querySelector('.bundle-note')?.remove();
   }
+  let homeStyleFilter = 'All';
+  let homeShowAll = false;
+  const homeStyleCopy = {
+    Oil: 'Oil-inspired portraits with expressive brushstrokes.',
+    Character: 'Playful illustrations with bold colors.',
+    Sketchbook: 'Expressive, minimalist ink drawings.'
+  };
+  const homeStyleIds = { Oil: ['oil-0','oil-2'], Character: ['character-1','character-0'], Sketchbook: ['sketchbook-0','sketchbook-1'] };
+  function homeStartingPrice() {
+    const variants = catalog().variants || [];
+    const approved = variants.filter(verifiedVariant).map(variant => variant.priceCents);
+    const preview = !approved.length && formatPreviewMode() ? variants.filter(variant => centsValid(variant.priceCents)).map(variant => variant.priceCents) : [];
+    const prices = approved.length ? approved : preview;
+    return { text: prices.length ? 'From ' + cartMoney(Math.min(...prices)).replace(/\.00$/, '') : '', estimated: !approved.length && preview.length > 0 };
+  }
+  function homeArtworkOrder() {
+    const ids = ['oil-0','character-1','sketchbook-0','character-0','oil-2','sketchbook-1'];
+    const ranked = ids.map(id => products.find(product => product.id === id)).filter(Boolean);
+    return [...ranked, ...products.filter(product => !ranked.includes(product))];
+  }
+  function homeArtworkSection() {
+    const allStyles = [...new Set(products.map(product => product.cat))];
+    const filter = allStyles.includes(homeStyleFilter) ? homeStyleFilter : 'All';
+    const all = homeArtworkOrder().filter(product => filter === 'All' || product.cat === filter);
+    const visible = homeShowAll ? all : all.slice(0, 6);
+    const price = homeStartingPrice();
+    return `<section id="home-artwork" class="section gc-home-artwork" aria-labelledby="home-artwork-title">
+      <div class="gc-home-heading"><div><h2 id="home-artwork-title">Shop all artwork.</h2><p>Choose a design you love and personalize it with a photo of your pet.</p></div><button type="button" class="link" data-shop="All">View full catalog <span aria-hidden="true">→</span></button></div>
+      <div class="gc-home-filters" role="group" aria-label="Filter artwork by art style">${['All',...allStyles].map(style => `<button type="button" data-home-style="${esc(style)}" aria-pressed="${filter === style}">${esc(style === 'All' ? 'All artwork' : style)}</button>`).join('')}</div>
+      <div class="gc-home-artwork-grid">${visible.map(product => {
+        const personalized = Boolean(state.pet?.art?.[product.id]);
+        const visual = stage(product, personalized ? state.pet : null, 'oak');
+        return `<article class="gc-home-artwork-card"><button type="button" data-product="${esc(product.id)}" aria-label="${esc(product.name)}, ${esc(product.cat)}${price.text ? ', ' + esc(price.text) : ''}">${visual}<div class="gc-home-card-meta"><strong>${esc(product.name)}</strong>${price.text ? `<span class="gc-home-card-price">${esc(price.text)}</span>` : ''}</div><div class="gc-home-card-style">${esc(product.cat)}${personalized ? ' · Your artwork' : ''}</div></button></article>`;
+      }).join('')}</div>
+      ${price.estimated ? '<p class="gc-home-preview-price">Catalog preview pricing · purchasing opens after supplier verification.</p>' : ''}
+      ${all.length > 6 ? `<div class="gc-home-more"><button type="button" class="outline" data-home-more aria-expanded="${homeShowAll}">${homeShowAll ? 'Show fewer designs' : 'View all ' + all.length + ' designs'} <span aria-hidden="true">${homeShowAll ? '↑' : '→'}</span></button></div>` : ''}
+    </section>`;
+  }
   home = function () {
     const root = document.createElement('template');
     root.innerHTML = originalHome();
     const hero = root.content.querySelector('.hero');
     const copy = hero?.querySelector('.hero-copy');
     if (copy) {
-      copy.querySelector('p').textContent = 'Turn a photo of your pet into personalized, framed artwork for your home.';
+      copy.querySelector('h1').innerHTML = 'Your pet,<br>turned into art.';
+      copy.querySelector('p').textContent = 'Personalized, framed artwork made from a photo of your pet.';
       const primary = copy.querySelector('.primary');
       primary.removeAttribute('data-upload');
+      primary.removeAttribute('data-shop');
       primary.setAttribute('data-start-shopping', '');
-      primary.textContent = 'Create your pet portrait →';
+      primary.textContent = 'Shop artwork →';
       copy.querySelector('.small').textContent = 'Free preview. No purchase necessary.';
-      const reassurance = '<div class="gc-reassurance" aria-label="How personalization works"><div><i data-lucide="image" aria-hidden="true"></i><strong>Made from your photo</strong></div><div><i data-lucide="eye" aria-hidden="true"></i><strong>Free preview before you buy</strong></div><div><i data-lucide="frame" aria-hidden="true"></i><strong>Framed artwork</strong></div></div>';
-      hero.insertAdjacentHTML('afterend', reassurance);
+      hero.insertAdjacentHTML('afterend', '<div class="gc-reassurance" aria-label="How personalization works"><div><i data-lucide="image" aria-hidden="true"></i><strong>Made from your photo</strong></div><div><i data-lucide="eye" aria-hidden="true"></i><strong>Free preview before you buy</strong></div><div><i data-lucide="frame" aria-hidden="true"></i><strong>Personalized framed artwork</strong></div></div>');
     }
     const collectionSection = root.content.querySelector('.collection-grid')?.closest('section');
-    if (collectionSection) collectionSection.id = 'collections';
-    const collectionDescriptions = { Oil: 'Timeless and painterly.', Character: 'Playful and expressive.', Sketchbook: 'Minimal and effortless.' };
-    root.content.querySelectorAll('.collection-card').forEach(card => {
-      const subtitle = card.querySelector('.sub');
-      if (subtitle) subtitle.textContent = collectionDescriptions[card.dataset.shop] || subtitle.textContent;
-      card.insertAdjacentHTML('beforeend', '<span class="gc-design-action">Explore designs →</span>');
-    });
+    if (collectionSection) {
+      collectionSection.id = 'collections';
+      collectionSection.classList.add('gc-home-styles');
+      const heading = collectionSection.querySelector('.section-title');
+      heading.className = 'gc-home-heading';
+      heading.innerHTML = '<div><h2>Shop by art style.</h2><p>From classic oil-inspired portraits to playful illustrations and expressive sketches.</p></div><button type="button" class="link" data-start-shopping>Shop all artwork <span aria-hidden="true">→</span></button>';
+      const grid = collectionSection.querySelector('.collection-grid');
+      grid.innerHTML = cats.map(style => {
+        const picks = (homeStyleIds[style] || []).map(id => products.find(product => product.id === id)).filter(Boolean);
+        const examples = picks.length ? picks : products.filter(product => product.cat === style).slice(0,2);
+        return `<button type="button" class="collection-card gc-home-style-card" data-shop="${esc(style)}" aria-label="Explore ${esc(style)} designs"><div class="gc-style-visual gc-style-${esc(style.toLowerCase())}"><div class="gc-style-wall"></div><div class="gc-style-shelf"></div><div class="gc-style-prints">${examples.map(product => stage(product,null,'oak')).join('')}</div></div><div class="gc-style-caption"><strong>${esc(style)}</strong><i data-lucide="arrow-up-right" aria-hidden="true"></i></div><div class="gc-style-description">${esc(homeStyleCopy[style] || descriptions[style])}</div></button>`;
+      }).join('');
+      collectionSection.insertAdjacentHTML('afterend', homeArtworkSection());
+    }
     const process = root.content.querySelector('.process');
     if (process) {
-      process.querySelector('.process-copy p').textContent = 'Choose a design, upload your pet once, and preview your artwork. Then select your size and frame.';
+      process.querySelector('.process-copy p').textContent = 'From a favorite photo to a piece of art for your home.';
       const action = process.querySelector('[data-upload]');
-      if (action) { action.removeAttribute('data-upload'); action.setAttribute('data-start-shopping', ''); action.textContent = 'Create your pet portrait →'; }
+      if (action) { action.removeAttribute('data-upload'); action.setAttribute('data-start-shopping', ''); action.textContent = 'Shop artwork →'; }
       const steps = process.querySelectorAll('.process-step');
       if (steps.length === 3) {
         const first = steps[0], second = steps[1];
         first.parentElement.insertBefore(second, first);
-        second.querySelector('h3').textContent = 'Choose your artwork';
-        second.querySelector('p').textContent = 'Find a composition and art style you love.';
+        second.querySelector('h3').textContent = 'Choose a design';
+        second.querySelector('p').textContent = 'Find an artwork you love.';
         first.querySelector('h3').textContent = 'Upload your pet';
-        first.querySelector('p').textContent = 'Upload your pet once. See your chosen artwork before buying.';
+        first.querySelector('p').textContent = 'See a personalized preview before you buy.';
         steps[2].querySelector('h3').textContent = 'Make it yours';
-        steps[2].querySelector('p').textContent = 'Select your size and frame, then place your order.';
+        steps[2].querySelector('p').textContent = 'Choose your size and frame, then place your order.';
         process.querySelectorAll('.process-number').forEach((number, index) => number.textContent = '0' + (index + 1));
       }
+      const sets = galleryMerchandising();
+      if (sets) process.insertAdjacentHTML('afterend', sets);
     }
     const faq = [
       ['Do I pay before seeing my artwork?', 'No. Choose a design and request a preview of your pet before placing an order.'],
@@ -138,12 +188,13 @@
       ['Can I use a photo of my cat?', 'Use a clear, well-lit photo of one pet. Available design templates and photo validation determine whether a preview can be created.'],
       ['When will my order arrive?', 'Available production and shipping information is shown with the product and in your bag.']
     ];
-    const quality = '<section class="section gc-home-quality"><div class="gc-quality-image"><img loading="lazy" src="' + esc(assets.hero) + '" alt="Sample framed artwork displayed in a living room"></div><div><h2>Made for your home.</h2><p>Choose the art that feels like you, then make it personal. Your chosen print and frame are made to order.</p><button class="link" data-start-shopping>Find your artwork →</button></div></section>';
-    const questions = '<section class="section gc-home-faq"><h2>A few good questions.</h2>' + faq.map(([q, answer]) => '<details><summary>' + esc(q) + '</summary><p>' + esc(answer) + '</p></details>').join('') + '</section>';
-    const ending = '<section class="gc-final-cta"><h2>Your favorite face, framed.</h2><p>Find a design you love and see it with your pet.</p><button class="primary" data-start-shopping>Create your pet portrait →</button></section>';
+    const quality = '<section class="section gc-home-quality"><div class="gc-quality-image"><img loading="lazy" src="' + esc(assets.hero) + '" alt="Sample framed artwork displayed in a living room"></div><div><h2>Made for your home.</h2><p>Choose the art that feels like you, then make it personal. Your chosen print and frame are made to order.</p><button class="link" data-start-shopping>Shop artwork →</button></div></section>';
+    const questions = '<section class="section gc-home-faq"><h2>Frequently asked questions.</h2>' + faq.map(([q, answer]) => '<details><summary>' + esc(q) + '</summary><p>' + esc(answer) + '</p></details>').join('') + '</section>';
+    const ending = '<section class="gc-final-cta"><h2>Your favorite face, framed.</h2><p>Find a design you love and see it with your pet.</p><button class="primary" data-start-shopping>Shop artwork →</button></section>';
     const extra = document.createElement('template');
     extra.innerHTML = quality + questions + ending;
     root.content.append(extra.content);
+    root.content.querySelectorAll('.gc-home-styles img, .gc-home-artwork img, .gc-gallery-merch img').forEach(img => img.loading = 'lazy');
     return root.innerHTML;
   };
   const legacyProducts = [...products];
@@ -1322,8 +1373,21 @@
     try {
       if (button.hasAttribute('data-start-shopping')) {
         if (state.page !== 'home') { state.page = 'home'; render(); }
-        document.getElementById('collections')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        document.getElementById('home-artwork')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
         void track('homepage_cta_clicked');
+      }
+      else if (button.hasAttribute('data-home-style') && state.page === 'home') {
+        const value = button.dataset.homeStyle;
+        if (value !== 'All' && !products.some(product => product.cat === value)) return;
+        homeStyleFilter = value; homeShowAll = false;
+        render();
+        [...document.querySelectorAll('[data-home-style]')].find(item => item.dataset.homeStyle === value)?.focus({ preventScroll: true });
+        void track('art_style_selected');
+      }
+      else if (button.hasAttribute('data-home-more') && state.page === 'home') {
+        homeShowAll = !homeShowAll; render();
+        if (!homeShowAll) document.getElementById('home-artwork')?.scrollIntoView({ block: 'start', behavior: 'auto' });
+        document.querySelector('[data-home-more]')?.focus({ preventScroll: true });
       }
       else if (button.hasAttribute('data-gallery-sets')) {
         state.page = 'home'; close('cart'); render();
