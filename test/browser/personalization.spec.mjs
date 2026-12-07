@@ -524,7 +524,7 @@ test('style-first browsing and trio examples create no generation requests', asy
   const { calls } = await fixture(page, { populated: false });
   await visit(page);
   await expect(page.locator('.gc-reassurance')).toBeVisible();
-  await expect(page.locator('.hero .primary')).toHaveText('Create your pet portrait →');
+  await expect(page.locator('.hero .primary')).toHaveText('Shop artwork →');
   await page.locator('.hero .primary').click();
   await page.locator('.collection-card[data-shop="Oil"]').click();
   await page.locator('[data-product="oil-0"]').first().click();
@@ -606,14 +606,45 @@ test('product page exposes the photo action before print configuration', async (
   expect(positions.upload).toBeLessThan(positions.config);
 });
 
-test('homepage omits the Better together and From photo to art sections', async ({ page }) => {
-  await fixture(page, { populated: false });
+test('homepage gives customers both art-style and direct artwork shopping paths', async ({ page }) => {
+  const { calls } = await fixture(page, { populated: false });
   await visit(page);
-  const homepage = await page.locator('#app').innerText();
-  expect(homepage).not.toContain('Better together.');
-  expect(homepage).not.toContain('Three coordinating artworks, personalized with your pet and made to live together.');
-  expect(homepage).not.toContain('FROM PHOTO TO ART');
-  expect(homepage).not.toContain('Same favorite face. A whole new look.');
+  await expect(page.locator('#collections h2')).toHaveText('Shop by art style.');
+  await expect(page.locator('#collections .collection-card')).toHaveCount(3);
+  await expect(page.locator('#collections .collection-card .frame')).toHaveCount(6);
+  await expect(page.locator('#collections .gc-design-price')).toHaveCount(0);
+  await expect(page.locator('#home-artwork h2')).toHaveText('Shop all artwork.');
+  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
+  await expect(page.locator('.gc-home-card-price').first()).toHaveText('From $69');
+  const order = await page.locator('#app').evaluate(root => [...root.children].map(node => node.id || node.className));
+  expect(order.indexOf('collections')).toBeLessThan(order.indexOf('home-artwork'));
+  expect(order.indexOf('home-artwork')).toBeLessThan(order.indexOf('how'));
+  await page.locator('.hero .primary').click();
+  await page.locator('[data-home-style="Character"]').click();
+  await expect(page.locator('[data-home-style="Character"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
+  await expect(page.locator('.gc-home-card-style')).toHaveText(Array(6).fill('Character'));
+  await page.locator('[data-home-style="All"]').click();
+  await page.locator('[data-home-more]').click();
+  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(18);
+  await page.locator('[data-home-more]').click();
+  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
+  await page.locator('.gc-home-artwork-card [data-product="character-1"]').click();
+  await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
+  expect(calls.generates).toHaveLength(0);
+  expect(calls.uploads).toHaveLength(0);
+});
+
+test('homepage is usable on mobile without horizontal page overflow', async ({ page }) => {
+  await fixture(page, { populated: false });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await visit(page);
+  await expect(page.locator('#collections')).toBeVisible();
+  await expect(page.locator('#home-artwork')).toBeVisible();
+  const fits = await page.locator('#home-artwork').evaluate(section => section.scrollWidth <= section.clientWidth + 1);
+  expect(fits).toBe(true);
+  await page.locator('[data-home-style="Sketchbook"]').click();
+  await expect(page.locator('.gc-home-card-style').first()).toHaveText('Sketchbook');
 });
 
 
