@@ -169,11 +169,11 @@ async function fixture(page, options = {}) {
   return { gallery, cart, generations, bytes, thumbnail, operations, events, claims, claimBodies, logouts, controls, seed };
 }
 
-test('home upload saves photo without generation, supports explicit preview and pet switching', async ({ page }, testInfo) => {
+test('gallery upload saves photo without generation, supports explicit preview and pet switching', async ({ page }, testInfo) => {
   const { gallery, generations, bytes } = await fixture(page);
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'My Gallery', exact: true })).toBeVisible();
-  await page.locator('.hero [data-upload]').click();
+  await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await expect(page.getByRole('heading', { name: 'Meet your new muse.' })).toBeVisible();
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
   await expect(page.locator('#drop img')).toBeVisible();
@@ -252,7 +252,7 @@ test('product upload preserves size and frame; bag and photo persist without reg
 
 test('upload validation, replacement and removal work without an account', async ({ page }) => {
   const { bytes } = await fixture(page);
-  await page.goto('/'); await page.locator('.hero [data-upload]').click();
+  await page.goto('/'); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(20 * 1024 * 1024 + 1) });
   await expect(page.locator('#uploadError')).toHaveText('Choose a photo under 20 MB.');
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
@@ -266,7 +266,7 @@ test('upload validation, replacement and removal work without an account', async
 
 test('HEIC photo displays locally and is sent once in its original format', async ({ page }) => {
   const { gallery } = await fixture(page);
-  await page.goto('/'); await page.locator('.hero [data-upload]').click();
+  await page.goto('/'); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await page.locator('#file').setInputFiles('test/fixtures/valid.heic');
   await expect(page.locator('#uploadStatus')).toHaveText('Photo selected', { timeout: 20000 });
   await expect(page.locator('#drop img')).toBeVisible();
@@ -280,7 +280,8 @@ test('collection drag-and-drop and failed preview retry retain the uploaded phot
   const { gallery, bytes, generations } = await fixture(page);
   await page.goto('/');
   await page.locator('.collection-card[data-shop="Oil"]').click();
-  await page.locator('.petbar [data-upload]').click();
+  await page.locator('[data-product="oil-0"]').first().click();
+  await page.locator('.detail-info [data-upload]').click();
   const transfer = await page.evaluateHandle(data => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([new Uint8Array(data)], 'pet.jpg', { type: 'image/jpeg' }));
@@ -290,8 +291,6 @@ test('collection drag-and-drop and failed preview retry retain the uploaded phot
   await expect(page.locator('#generate')).toBeEnabled();
   await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
-  expect(generations).toHaveLength(0);
-  await page.locator('[data-sample-design="oil-0"] [data-preview-design]').click();
   await expect.poll(() => generations.length).toBe(1);
   Object.assign(gallery.artworks[0], { generation_status: 'failed', attempts: 1,
     error_message: "We couldn't create this preview. Try again without losing your uploaded photo." });
