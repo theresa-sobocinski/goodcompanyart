@@ -534,3 +534,54 @@ test('style-first browsing and trio examples create no generation requests', asy
   await expect(page.locator('[data-add-set]')).toBeDisabled();
   expect(calls.generates).toHaveLength(0);
 });
+
+
+test('collection features three large designs, then a gallery set and remaining designs', async ({ page }) => {
+  const { calls } = await fixture(page, { populated: false });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await visit(page);
+  await page.locator('.collection-card[data-shop="Oil"]').click();
+  const pageContent = page.locator('.gc-collection-page');
+  await expect(pageContent.locator('h1')).toHaveText('Oil');
+  await expect(pageContent.locator(':scope > .gc-collection-grid > .gc-design-card')).toHaveCount(3);
+  await expect(pageContent.locator('.gc-more-designs .gc-design-card')).toHaveCount(3);
+  await expect(pageContent.locator('.gc-design-action').first()).toHaveText('Personalize →');
+  const feature = pageContent.locator('.gc-collection-set .gc-set-feature');
+  await expect(feature.locator('h2')).toHaveText('Oil Set');
+  await expect(feature.locator('.gc-room-prints .frame')).toHaveCount(3);
+  await expect(feature.locator('[data-curated-set]')).toHaveText('Personalize the set →');
+  const bounds = await feature.evaluate(element => {
+    const visual = element.querySelector('.gc-set-visual').getBoundingClientRect();
+    const copy = element.querySelector('.gc-set-copy').getBoundingClientRect();
+    return { visualRight: visual.right, copyLeft: copy.left };
+  });
+  expect(bounds.visualRight).toBeLessThanOrEqual(bounds.copyLeft);
+  expect(calls.generates).toHaveLength(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobile = await feature.evaluate(element => {
+    const visual = element.querySelector('.gc-set-visual').getBoundingClientRect();
+    const copy = element.querySelector('.gc-set-copy').getBoundingClientRect();
+    return { visualBottom: visual.bottom, copyTop: copy.top, overflow: document.documentElement.scrollWidth > innerWidth };
+  });
+  expect(mobile.visualBottom).toBeLessThanOrEqual(mobile.copyTop);
+  expect(mobile.overflow).toBe(false);
+});
+
+test('personalize a gallery set saves one photo and waits for an explicit design preview', async ({ page }) => {
+  const { calls, bytes } = await fixture(page, { populated: false });
+  await visit(page);
+  await page.locator('.collection-card[data-shop="Oil"]').click();
+  await page.locator('.gc-collection-set [data-curated-set="Oil"]').click();
+  await expect(page.locator('#setBuilderTitle')).toHaveText('Oil Gallery');
+  await expect(page.locator('#setQuantity')).toHaveValue('3');
+  await page.locator('.gc-companion [data-upload]').first().click();
+  await uploadFile(page, bytes);
+  await expect(page.locator('#upload')).not.toHaveClass(/open/);
+  await expect(page.locator('#setBuilderTitle')).toHaveText('Oil Gallery');
+  expect(calls.uploads).toHaveLength(1);
+  expect(calls.generates).toHaveLength(0);
+  await page.locator('.gc-companion [data-preview-design="oil-0"]').click();
+  await expect.poll(() => calls.generates.length).toBe(1);
+  expect(calls.generates[0]).toEqual({ photoId, designId: 'oil-0' });
+  expect(calls.uploads).toHaveLength(1);
+});
