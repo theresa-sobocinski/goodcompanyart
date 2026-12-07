@@ -169,7 +169,7 @@ async function fixture(page, options = {}) {
   return { gallery, cart, generations, bytes, thumbnail, operations, events, claims, claimBodies, logouts, controls, seed };
 }
 
-test('home upload generates only three initial styles, supports gallery and pet switching', async ({ page }, testInfo) => {
+test('home upload saves photo without generation, supports explicit preview and pet switching', async ({ page }, testInfo) => {
   const { gallery, generations, bytes } = await fixture(page);
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'My Gallery', exact: true })).toBeVisible();
@@ -189,8 +189,12 @@ test('home upload generates only three initial styles, supports gallery and pet 
   await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page.locator('#galleryPet')).toBeVisible();
-  expect(generations).toHaveLength(1);
-  expect(gallery.artworks).toHaveLength(3);
+  expect(generations).toHaveLength(0);
+  expect(gallery.artworks).toHaveLength(0);
+  await page.locator('[data-sample-design="oil-0"] [data-preview-design]').click();
+  await expect.poll(() => generations.length).toBe(1);
+  expect(generations[0]).toEqual({ photoId, designId: 'oil-0' });
+  expect(gallery.artworks).toHaveLength(1);
   await expect(page.getByText('Creating artwork - queued').first()).toBeVisible();
   await page.reload();
   await expect(page.getByText('Creating artwork - queued').first()).toBeVisible();
@@ -286,6 +290,9 @@ test('collection drag-and-drop and failed preview retry retain the uploaded phot
   await expect(page.locator('#generate')).toBeEnabled();
   await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
+  expect(generations).toHaveLength(0);
+  await page.locator('[data-sample-design="oil-0"] [data-preview-design]').click();
+  await expect.poll(() => generations.length).toBe(1);
   Object.assign(gallery.artworks[0], { generation_status: 'failed', attempts: 1,
     error_message: "We couldn't create this preview. Try again without losing your uploaded photo." });
   await page.evaluate(() => window.goodcompanyGallery.refresh());
