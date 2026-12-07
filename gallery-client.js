@@ -106,11 +106,12 @@
       ['Can I use a photo of my cat?', 'Use a clear, well-lit photo of one pet. Available design templates and photo validation determine whether a preview can be created.'],
       ['When will my order arrive?', 'Available production and shipping information is shown with the product and in your bag.']
     ];
+    const transformation = '<section class="section gc-home-transform"><div><p class="gc-eyebrow">FROM PHOTO TO ART</p><h2>Same favorite face. A whole new look.</h2><p>Start with a pet photo, choose a design, and see your personalized artwork before ordering.</p><button class="link" data-start-shopping>Explore the artwork →</button></div><figure><img loading="lazy" src="' + esc(assets.process) + '" alt="Illustrative photo-to-artwork-to-framed-print example"><figcaption class="small">Illustrative personalization example</figcaption></figure></section>';
     const quality = '<section class="section gc-home-quality"><div class="gc-quality-image"><img loading="lazy" src="' + esc(assets.hero) + '" alt="Sample framed artwork displayed in a living room"></div><div><h2>Made for your home.</h2><p>Choose the art that feels like you, then make it personal. Your chosen print and frame are made to order.</p><button class="link" data-start-shopping>Find your artwork →</button></div></section>';
     const questions = '<section class="section gc-home-faq"><h2>A few good questions.</h2>' + faq.map(([q, answer]) => '<details><summary>' + esc(q) + '</summary><p>' + esc(answer) + '</p></details>').join('') + '</section>';
     const ending = '<section class="gc-final-cta"><h2>Your favorite face, framed.</h2><p>Find a design you love and see it with your pet.</p><button class="primary" data-start-shopping>Create your pet portrait →</button></section>';
     const extra = document.createElement('template');
-    extra.innerHTML = quality + questions + ending;
+    extra.innerHTML = transformation + quality + questions + ending;
     root.content.append(extra.content);
     return root.innerHTML;
   };
@@ -633,7 +634,7 @@
     const allReady = items.length === setQuantity && artworks.every(curatedReady);
     const pending = artworks.some(artwork => ['queued','running','processing'].includes(artwork?.generation_status));
     const count = artworks.filter(curatedReady).length;
-    const allowed = items.length === setQuantity && items.every(product => approvedDesign(product.id)) && generationAvailable();
+    const allowed = ready && items.length === setQuantity && items.every(product => approvedDesign(product.id)) && generationAvailable();
     const variants = curatedVariants(setQuantity);
     const savings = bundle ? Math.max(0, setQuantity * variantFor().priceCents - bundle.priceCents) : 0;
     const missing = artworks.some(artwork => !artwork || artwork.generation_status === 'canceled');
@@ -697,6 +698,8 @@
     info.querySelectorAll('.quality-strip, .delivery-note, .product-spec-line').forEach(element => element.remove());
     info.querySelector('.size-note').textContent = 'The preview is a visualization, not a physical specification. Verified print and outer frame dimensions are listed below.';
     info.querySelector('.product-details').innerHTML = productSpecifications(variant);
+    const specifications = info.querySelector('.product-details details');
+    if (specifications) specifications.open = false;
     let addButton = info.querySelector('#add');
     if (!addButton) {
       addButton = document.createElement('button');
@@ -840,7 +843,7 @@
       if (state.page === 'detail') {
         enhanceDetail();
         const uploadButton = $('.detail-info [data-upload]');
-        if (uploadButton && !state.pet && approvedDesign(state.current.id)) uploadButton.textContent = 'Upload photo & preview →';
+        if (uploadButton && !state.pet && approvedDesign(state.current.id)) uploadButton.textContent = generationAvailable() ? 'Upload photo & preview →' : 'Save pet photo';
       }
     }
     if (!generationAvailable()) {
