@@ -341,7 +341,7 @@ test('configured malicious metadata renders literally in shop, gallery, detail a
   expect(calls.generates).toHaveLength(0);
 });
 
-test('direct upload completion retry retains receipt and sends three initial previews from product', async ({ page }) => {
+test('direct upload completion retry retains receipt and sends exactly one selected preview from product', async ({ page }) => {
   const { gallery, calls, controls, bytes } = await fixture(page, { populated: false });
   controls.completionFailures = 1;
   await visit(page); await detail(page);
@@ -358,8 +358,8 @@ test('direct upload completion retry retains receipt and sends three initial pre
   expect(calls.puts[0].bytes.equals(bytes)).toBeTruthy();
   expect(calls.completes).toEqual([{ uploadId: 'upload-receipt' }, { uploadId: 'upload-receipt' }]);
   expect(calls.photos).toHaveLength(0);
-  expect(calls.generates).toEqual([{ photoId, initial: true, designId: 'oil-0' }]);
-  expect(gallery.artworks).toHaveLength(3);
+  expect(calls.generates).toEqual([{ photoId, designId: 'oil-0' }]);
+  expect(gallery.artworks).toHaveLength(1);
   await expect(page.locator('[data-size="18 × 24"]')).toHaveClass(/selected/);
   await expect(page.locator('[data-frame="black"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.detail-info')).toContainText('Lighting is uneven.');
@@ -383,8 +383,12 @@ for (const legacy of ['false', 'missing']) {
     await uploadFile(page, bytes);
     await expect(page.locator('#upload')).not.toHaveClass(/open/);
     expect(calls.photos).toHaveLength(1); expect(calls.uploads).toHaveLength(0);
-    expect(calls.generates).toEqual([{ photoId, initial: true }]);
-    await expect(page.locator('[data-artwork-id]')).toHaveCount(3);
+    expect(calls.generates).toHaveLength(0);
+    await expect(page.locator('[data-artwork-id]')).toHaveCount(0);
+    await page.locator('[data-sample-design="oil-0"] [data-preview-design]').click();
+    await expect.poll(() => calls.generates.length).toBe(1);
+    expect(calls.generates).toEqual([{ photoId, designId: 'oil-0' }]);
+    await expect(page.locator('[data-artwork-id]')).toHaveCount(1);
   });
 }
 
@@ -513,4 +517,20 @@ test('configured photo size limit rejects file before any upload', async ({ page
   await expect(page.locator('#uploadError')).toHaveText('Choose a photo under 1 MB.');
   await expect(page.locator('#generate')).toBeDisabled();
   expect(calls.uploads).toHaveLength(0);
+});
+test('style-first browsing and trio examples create no generation requests', async ({ page }) => {
+  const { calls } = await fixture(page, { populated: false });
+  await visit(page);
+  await expect(page.locator('.gc-reassurance')).toBeVisible();
+  await expect(page.locator('.hero .primary')).toHaveText('Explore the collections →');
+  await page.locator('.hero .primary').click();
+  await page.locator('[data-product="oil-0"]').first().click();
+  expect(calls.generates).toHaveLength(0);
+  expect(calls.uploads).toHaveLength(0);
+  await page.locator('[data-home]').first().click();
+  await page.locator('.gc-gallery-merch [data-curated-set="Oil"]').click();
+  await expect(page.locator('#setBuilderTitle')).toHaveText('Oil Gallery');
+  await expect(page.locator('#setQuantity')).toHaveValue('3');
+  await expect(page.locator('[data-add-set]')).toBeDisabled();
+  expect(calls.generates).toHaveLength(0);
 });
