@@ -659,3 +659,26 @@ test('product page duo preview uses one upload and only generates its two curate
   expect(calls.generates[2]).toEqual({ photoId, designId: 'character-2' });
   expect(calls.uploads).toHaveLength(1);
 });
+
+
+test('local development shows curated formats even before artwork and supplier approval', async ({ page }) => {
+  const { gallery, calls } = await fixture(page, { populated: false });
+  gallery.templates = [];
+  gallery.personalization.generationReady = false;
+  await visit(page);
+  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('[data-product="character-1"]').first().click();
+  await expect(page.locator('.gc-format-options button')).toHaveCount(3);
+  await expect(page.locator('.gc-format-preview-note')).toBeVisible();
+  await page.locator('[data-pdp-format="character-duo"]').click();
+  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(2);
+  await expect(page.locator('.gc-inline-set-info .gc-product-upload')).toBeDisabled();
+  await page.locator('[data-pdp-format="character-trio"]').click();
+  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(3);
+  await expect(page.locator('.gc-inline-set-info .price')).toContainText('Set pricing not yet available');
+  await expect(page.locator('.gc-inline-set-info .gc-product-upload')).toBeDisabled();
+  expect(calls.generates).toHaveLength(0);
+  expect(calls.mutations).toHaveLength(0);
+  await page.locator('[data-pdp-format="single"]').click();
+  await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
+});
