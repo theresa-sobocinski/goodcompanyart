@@ -520,19 +520,20 @@ test('configured photo size limit rejects file before any upload', async ({ page
   await expect(page.locator('#generate')).toBeDisabled();
   expect(calls.uploads).toHaveLength(0);
 });
-test('style-first browsing and trio examples create no generation requests', async ({ page }) => {
+test('direct artwork browsing and trio examples create no generation requests', async ({ page }) => {
   const { calls } = await fixture(page, { populated: false });
   await visit(page);
   await expect(page.locator('.gc-reassurance')).toBeVisible();
   await expect(page.locator('.hero .primary')).toHaveText('Shop artwork →');
   await page.locator('.hero .primary').click();
-  await page.locator('.collection-card[data-shop="Oil"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Oil"]').click();
   await page.locator('[data-product="oil-0"]').first().click();
   expect(calls.generates).toHaveLength(0);
   expect(calls.uploads).toHaveLength(0);
   await page.locator('[data-home]').first().click();
   await page.locator('.gc-gallery-merch [data-curated-set="Oil"]').click();
-  await expect(page.locator('#setBuilderTitle')).toHaveText('The Oil Set');
+  await expect(page.locator('#setBuilderTitle')).toHaveText('The Oil Gallery');
   await expect(page.locator('.gc-included figure')).toHaveCount(3);
   await expect(page.locator('.gc-set-purchase [data-upload]')).toBeDisabled();
   await expect(page.locator('[data-add-set]')).toHaveCount(0);
@@ -544,7 +545,8 @@ test('collection features three large designs, then a gallery set and remaining 
   const { calls } = await fixture(page, { populated: false });
   await page.setViewportSize({ width: 1280, height: 900 });
   await visit(page);
-  await page.locator('.collection-card[data-shop="Oil"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Oil"]').click();
   const pageContent = page.locator('.gc-collection-page');
   await expect(pageContent.locator('h1')).toHaveText('Oil');
   await expect(pageContent.locator(':scope > .gc-collection-grid > .gc-design-card')).toHaveCount(3);
@@ -574,9 +576,10 @@ test('collection features three large designs, then a gallery set and remaining 
 test('curated gallery set requests three designs once and adds all ready artwork together', async ({ page }) => {
   const { gallery, calls, bytes } = await fixture(page, { populated: false, trio: true });
   await visit(page);
-  await page.locator('.collection-card[data-shop="Oil"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Oil"]').click();
   await page.locator('.gc-collection-set [data-curated-set="Oil"]').click();
-  await expect(page.locator('#setBuilderTitle')).toHaveText('The Oil Set');
+  await expect(page.locator('#setBuilderTitle')).toHaveText('The Oil Gallery');
   await expect(page.locator('.gc-included figure')).toHaveCount(3);
   await expect(page.locator('.gc-set-total')).toContainText('$219');
   expect(calls.generates).toHaveLength(0);
@@ -606,18 +609,22 @@ test('product page exposes the photo action before print configuration', async (
   expect(positions.upload).toBeLessThan(positions.config);
 });
 
-test('homepage gives customers both art-style and direct artwork shopping paths', async ({ page }) => {
+test('homepage prioritizes individual artwork with integrated style filters', async ({ page }) => {
   const { calls } = await fixture(page, { populated: false });
   await visit(page);
-  await expect(page.locator('#collections h2')).toHaveText('Shop by art style.');
-  await expect(page.locator('#collections .collection-card')).toHaveCount(3);
-  await expect(page.locator('#collections .collection-card .frame')).toHaveCount(6);
-  await expect(page.locator('#collections .gc-design-price')).toHaveCount(0);
-  await expect(page.locator('#home-artwork h2')).toHaveText('Shop all artwork.');
+  await expect(page.locator('#collections')).toHaveCount(0);
+  await expect(page.locator('.hero .gc-hero-price')).toHaveText('From $69');
+  await expect(page.locator('.hero .gc-hero-reassurance')).toBeVisible();
+  await expect(page.locator('#home-artwork h2')).toHaveText('Shop artwork.');
+  await expect(page.locator('#how .gc-process-examples')).toBeVisible();
+  await expect(page.locator('#home-sets [data-set-count="2"]')).toHaveCount(1);
+  await expect(page.locator('#home-sets [data-set-count="3"]')).toHaveCount(3);
+  await expect(page.locator('.gc-home-faq .gc-home-faq-cta button')).toBeVisible();
   await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
   await expect(page.locator('.gc-home-card-price').first()).toHaveText('From $69');
   const order = await page.locator('#app').evaluate(root => [...root.children].map(node => node.id || node.className));
-  expect(order.indexOf('collections')).toBeLessThan(order.indexOf('home-artwork'));
+  expect(order.indexOf('home-artwork')).toBe(order.indexOf('hero') + 1);
+  expect(order.indexOf('how')).toBeLessThan(order.indexOf('home-sets'));
   expect(order.indexOf('home-artwork')).toBeLessThan(order.indexOf('how'));
   await page.locator('.hero .primary').click();
   await page.locator('[data-home-style="Character"]').click();
@@ -639,7 +646,6 @@ test('homepage is usable on mobile without horizontal page overflow', async ({ p
   await fixture(page, { populated: false });
   await page.setViewportSize({ width: 390, height: 844 });
   await visit(page);
-  await expect(page.locator('#collections')).toBeVisible();
   await expect(page.locator('#home-artwork')).toBeVisible();
   const fits = await page.locator('#home-artwork').evaluate(section => section.scrollWidth <= section.clientWidth + 1);
   expect(fits).toBe(true);
@@ -651,7 +657,8 @@ test('homepage is usable on mobile without horizontal page overflow', async ({ p
 test('product format selector shows only curated verified formats and updates the product without generating', async ({ page }) => {
   const { calls } = await fixture(page, { populated: false, trio: true });
   await visit(page);
-  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Character"]').click();
   await page.locator('[data-product="character-1"]').first().click();
   await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('.gc-format-options button')).toHaveCount(3);
@@ -686,7 +693,8 @@ test('product format selector shows only curated verified formats and updates th
 test('curated Duo and Gallery entry pages share the single-product detail format', async ({ page }) => {
   await fixture(page, { populated: false, trio: true });
   await visit(page);
-  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Character"]').click();
   await page.locator('.gc-gallery-merch [data-curated-set="Character"]').click();
   await expect(page.locator('.gc-set-pdp-grid')).toHaveClass(/gc-portrait-detail/);
   await expect(page.locator('.gc-product-gallery')).toBeVisible();
@@ -710,7 +718,8 @@ test('curated Duo and Gallery entry pages share the single-product detail format
 test('product page duo preview uses one upload and only generates its two curated designs', async ({ page }) => {
   const { gallery, calls, bytes } = await fixture(page, { populated: false, trio: true });
   await visit(page);
-  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Character"]').click();
   await page.locator('[data-product="character-1"]').first().click();
   await page.locator('[data-pdp-format="character-duo"]').click();
   await page.locator('.gc-inline-set-info .gc-product-upload').click();
@@ -734,7 +743,8 @@ test('local development shows curated formats even before artwork and supplier a
   gallery.templates = [];
   gallery.personalization.generationReady = false;
   await visit(page);
-  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('nav [data-shop]').first().click();
+  await page.locator('.tabs [data-shop="Character"]').click();
   await page.locator('[data-product="character-1"]').first().click();
   await expect(page.locator('.gc-format-options button')).toHaveCount(3);
   await expect(page.locator('.gc-format-preview-note')).toBeVisible();
