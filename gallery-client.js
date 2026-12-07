@@ -130,7 +130,6 @@
         process.querySelectorAll('.process-number').forEach((number, index) => number.textContent = '0' + (index + 1));
       }
     }
-    (process || collectionSection)?.insertAdjacentHTML('afterend', galleryMerchandising());
     const faq = [
       ['Do I pay before seeing my artwork?', 'No. Choose a design and request a preview of your pet before placing an order.'],
       ['Do I need to upload a photo for each design?', 'No. Your saved pet photo can be reused across designs and gallery sets.'],
@@ -139,12 +138,11 @@
       ['Can I use a photo of my cat?', 'Use a clear, well-lit photo of one pet. Available design templates and photo validation determine whether a preview can be created.'],
       ['When will my order arrive?', 'Available production and shipping information is shown with the product and in your bag.']
     ];
-    const transformation = '<section class="section gc-home-transform"><div><p class="gc-eyebrow">FROM PHOTO TO ART</p><h2>Same favorite face. A whole new look.</h2><p>Start with a pet photo, choose a design, and see your personalized artwork before ordering.</p><button class="link" data-start-shopping>Explore the artwork →</button></div><figure><img loading="lazy" src="' + esc(assets.process) + '" alt="Illustrative photo-to-artwork-to-framed-print example"><figcaption class="small">Illustrative personalization example</figcaption></figure></section>';
     const quality = '<section class="section gc-home-quality"><div class="gc-quality-image"><img loading="lazy" src="' + esc(assets.hero) + '" alt="Sample framed artwork displayed in a living room"></div><div><h2>Made for your home.</h2><p>Choose the art that feels like you, then make it personal. Your chosen print and frame are made to order.</p><button class="link" data-start-shopping>Find your artwork →</button></div></section>';
     const questions = '<section class="section gc-home-faq"><h2>A few good questions.</h2>' + faq.map(([q, answer]) => '<details><summary>' + esc(q) + '</summary><p>' + esc(answer) + '</p></details>').join('') + '</section>';
     const ending = '<section class="gc-final-cta"><h2>Your favorite face, framed.</h2><p>Find a design you love and see it with your pet.</p><button class="primary" data-start-shopping>Create your pet portrait →</button></section>';
     const extra = document.createElement('template');
-    extra.innerHTML = transformation + quality + questions + ending;
+    extra.innerHTML = quality + questions + ending;
     root.content.append(extra.content);
     return root.innerHTML;
   };
@@ -663,6 +661,23 @@
       (catalog().settings?.bundlePrices || []).some(bundle => bundle.quantity === quantity &&
         bundle.size === sizeLabel(variant) && bundle.frameTier === (variant.frameTier || catalog().frameOptions?.[variant.frame]?.tier) && centsValid(bundle.priceCents)));
   }
+  function setOptionVariants(quantity) {
+    const approved = curatedVariants(quantity);
+    return approved.length ? approved : formatPreviewMode() ? (catalog().variants || []) : [];
+  }
+  function setOptionControls(variants) {
+    const sizes = [...new Set(variants.map(sizeLabel).filter(size => typeof size === 'string'))];
+    if (!sizes.length) return '';
+    const groupsFor = size => {
+      const availableFrames = new Set(variants.filter(variant => sizeLabel(variant) === size).map(variant => variant.frame));
+      const groups = frameGroups.map(group => ({ ...group, items: group.items.filter(([frame]) => availableFrames.has(frame)) }));
+      const grouped = new Set(groups.flatMap(group => group.items.map(([frame]) => frame)));
+      const other = [...availableFrames].filter(frame => !grouped.has(frame)).map(frame => [frame, frameLabel(frame)]);
+      if (other.length) groups.push({ name: 'Other finishes', items: other });
+      return groups;
+    };
+    return `<label class="label">Size (inches)</label><div class="choices" role="group" aria-label="Print size">${sizes.map(size => `<button type="button" data-size="${esc(size)}" class="${size === state.size ? 'selected' : ''}" aria-pressed="${size === state.size}">${esc(size)}</button>`).join('')}</div><div class="frame-picker"><div class="frame-picker-title"><span class="label">Frame</span><span class="frame-selected">${esc(frameLabel(state.frame))}</span></div>${groupsFor(state.size).filter(group => group.items.length).map(group => `<div class="finish-group"><div class="finish-heading">${esc(group.name)}</div><div class="finish-grid">${group.items.map(([frame, name]) => `<button type="button" class="finish-option ${frame === state.frame ? 'selected' : ''}" data-frame="${esc(frame)}" aria-label="${esc(frameLabel(frame))}" aria-pressed="${frame === state.frame}"><span class="finish-photo">${frameImages[frame] ? `<img src="${esc(frameImages[frame])}" alt="">` : '<span class="finish-unavailable">Sample unavailable</span>'}${frame === state.frame ? '<span class="finish-check" aria-hidden="true">✓</span>' : ''}</span><span class="finish-name">${esc(name)}</span></button>`).join('')}</div></div>`).join('')}</div>`;
+  }
   function setView() {
     const items = curatedProducts();
     const bundle = approvedBundle(setQuantity);
@@ -672,23 +687,26 @@
     const pending = artworks.some(artwork => ['queued','running','processing'].includes(artwork?.generation_status));
     const count = artworks.filter(curatedReady).length;
     const allowed = ready && Boolean(bundle) && items.length === setQuantity && items.every(product => approvedDesign(product.id)) && generationAvailable();
-    const approvedVariants = curatedVariants(setQuantity);
-    const variants = approvedVariants.length ? approvedVariants : formatPreviewMode() ? (catalog().variants || []) : [];
+    const variants = setOptionVariants(setQuantity);
     const savings = bundle ? Math.max(0, setQuantity * variantFor().priceCents - bundle.priceCents) : 0;
     const missing = artworks.some(artwork => !artwork || artwork.generation_status === 'canceled');
     const photoUsable = photo && ['valid','queued','validating'].includes(photo.validation_status);
     setArtworkIds.clear();
     artworks.filter(curatedReady).forEach(artwork => setArtworkIds.add(artwork.id));
-    const label = setQuantity === 2 ? 'Duo' : 'Set';
+    const label = setQuantity === 2 ? 'Duo' : 'Gallery';
     const retry = artworks.map((artwork, i) => allowed && artwork?.generation_status === 'failed' ?
       `<div class="gc-set-error"><p>${esc(items[i].name)}: ${esc(artwork.error_message || 'Preview could not be created.')}</p>${generationButton(items[i].id)}</div>` : '').join('');
     const controls = `<div class="gc-set-config"><label>Print size<select id="setSize">${[...new Set(variants.map(sizeLabel))].map(size => `<option ${size === state.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select id="setFrame">${[...new Set(variants.filter(variant => sizeLabel(variant) === state.size).map(variant => variant.frame))].map(frame => `<option value="${esc(frame)}" ${frame === state.frame ? 'selected' : ''}>${esc(frameLabel(frame))}</option>`).join('')}</select></label></div>`;
     const markup = `<section class="section gc-set-pdp"><div class="crumb"><button class="link" data-home>Home</button> / <button class="link" data-gallery-sets>Gallery sets</button> / ${esc(curatedCategory)} ${label}</div><div class="gc-set-pdp-grid"><div><figure class="gc-set-visual">${galleryRoom(items, state.frame, allReady ? state.pet : null)}<figcaption>${allReady ? 'Your personalized gallery · room visualization' : 'Example gallery arrangement'}</figcaption></figure><h2>Included in your set</h2><div class="gc-set-art gc-included">${items.map((product,i) => `<figure>${curatedReady(artworks[i]) ? artworkStage(product, artworks[i], state.frame) : stage(product, null, state.frame)}<figcaption><strong>${esc(product.name)}</strong><span>${curatedReady(artworks[i]) ? 'Your artwork' : artworks[i] ? esc(artworkStatus(product.id)) : 'Design example'}</span></figcaption></figure>`).join('')}</div></div><div class="gc-set-purchase"><p class="gc-eyebrow">PERSONALIZED GALLERY COLLECTION</p><h1 id="setBuilderTitle">The ${esc(curatedCategory)} ${label}</h1><p>${setQuantity === 2 ? 'Two' : 'Three'} complementary artworks. One favorite face.</p><div class="gc-set-total">${bundle ? `<strong>${cartMoney(bundle.priceCents)}</strong>${savings ? `<del>${cartMoney(setQuantity * variantFor().priceCents)}</del><span>Save ${cartMoney(savings)}</span>` : ''}` : 'Set pricing not yet available'}</div><p class="small">${setQuantity} separately framed prints · ${esc(state.size)} inches each</p>${variants.length ? controls : ''}${!bundle ? '<p class="small" role="status">This set is not yet available for purchase.</p>' : ''}<hr><h2>${allReady ? 'Your gallery is ready' : 'Make it yours'}</h2>${photo ? `<div class="mini-pet"><img src="${esc(photo.thumbnailUrl || '')}" alt="Your saved pet photo"><div><strong>${esc(state.pet?.name || 'Your pet')}</strong><div class="small">One photo for the entire set</div></div><button class="link" data-upload>Change</button></div>` : '<p>Upload one photo of your pet. We’ll personalize the entire set.</p>'}${photoNotice()}${!allReady ? `<p class="gallery-status" role="status">${count} of ${setQuantity} previews ready${pending ? ' · Creating your artwork…' : ''}</p>` : ''}${curatedError ? `<p class="error" role="alert">${esc(curatedError)}</p>` : ''}${retry}${allReady ? `<button class="primary full" data-add-set ${!bundle || addBusy || !canonicalCart || ownershipPending || pendingOperations.some(operation => operation.uncertain) ? 'disabled' : ''}>Add set to bag${bundle ? ' — ' + cartMoney(bundle.priceCents) : ''}</button>` : !photo ? `<button class="primary full" data-upload ${!allowed || !variants.length ? 'disabled' : ''}>Upload photo &amp; preview set →</button>` : `<button class="primary full" data-preview-set ${!allowed || !variants.length || !photoUsable || !missing || curatedBusy ? 'disabled' : ''}>${curatedBusy || (pending && !missing) ? 'Creating your gallery…' : 'Preview my gallery set →'}</button>`}<p class="small">Free preview. No purchase necessary.</p>${!allowed ? '<p class="small">Personalization for this set is not available yet.</p>' : ''}<button class="link" data-shop="${esc(curatedCategory)}">Prefer one print? Shop individual designs →</button><div class="product-details">${productSpecifications(variantFor())}</div></div></div></section>`;
-    return pdpAnchor ? inlineSetView(markup, items, artworks, allReady) : markup;
+    return inlineSetView(markup, items, artworks, allReady, variants);
   }
-  function inlineSetView(markup, items, artworks, allReady) {
-    const anchor = products.find(product => product.id === pdpAnchor);
+  function inlineSetView(markup, items, artworks, allReady, variants) {
+    const anchor = products.find(product => product.id === pdpAnchor) || items[0];
     if (!anchor) return markup;
+    const isAnchoredProduct = Boolean(pdpAnchor);
+    const label = items.length === 2 ? 'Duo' : 'Gallery';
+    const matchingFormat = curatedFormats.find(set => set.category === curatedCategory &&
+      set.designIds.length === items.length && set.designIds.every((id, index) => items[index]?.id === id));
     const root = document.createElement('template');
     root.innerHTML = markup;
     const section = root.content.querySelector('section');
@@ -697,16 +715,18 @@
     const imageColumn = grid.firstElementChild;
     grid.classList.add('gc-portrait-detail');
     info.classList.add('detail-info','gc-inline-set-info');
-    section.querySelector('.crumb').innerHTML = `<button class="link" data-home>Home</button> / <button class="link" data-shop="${esc(anchor.cat)}">${esc(anchor.cat)}</button> / ${esc(anchor.name)}`;
-    info.querySelector('h1').textContent = anchor.name;
+    section.querySelector('.crumb').innerHTML = `<button class="link" data-home>Home</button> / <button class="link" data-shop="${esc(anchor.cat)}">${esc(anchor.cat)}</button> / ${esc(isAnchoredProduct ? anchor.name : `${curatedCategory} ${label}`)}`;
+    info.querySelector('h1').textContent = isAnchoredProduct ? anchor.name : `The ${curatedCategory} ${label}`;
     info.querySelector('.gc-eyebrow').textContent = 'THE ' + anchor.cat.toUpperCase() + ' COLLECTION';
     const description = info.querySelector('h1 + p');
-    description.textContent = descriptions[anchor.cat] + ' Created from your pet’s photo.';
+    if (isAnchoredProduct) description.textContent = descriptions[anchor.cat] + ' Created from your pet’s photo.';
     const price = info.querySelector('.gc-set-total');
     info.querySelector('h1').after(price);
     price.classList.add('price');
-    // Keep the exact set composition visible before customers create previews.
-    description.insertAdjacentHTML('afterend', formatSelector(anchor, pdpFormat) + `<p class="gc-format-includes">Includes ${items.map(product => esc(product.name)).join(' · ')}.</p>`);
+    // Keep format choices and exact set composition visible on every set entry path.
+    const activeFormat = pdpFormat || matchingFormat?.id || '';
+    const formats = isAnchoredProduct || matchingFormat ? formatSelector(anchor, activeFormat) : '';
+    description.insertAdjacentHTML('afterend', formats + `<p class="gc-format-includes">Includes ${items.map(product => esc(product.name)).join(' · ')}.</p>`);
     const visual = imageColumn.querySelector('.gc-set-visual');
     const frames = items.map((product,i) => curatedReady(artworks[i]) ? artworkStage(product, artworks[i], state.frame) : stage(product, null, state.frame)).join('');
     const gallery = document.createElement('div');
@@ -722,13 +742,13 @@
     }
     const config = info.querySelector('.gc-set-config');
     if (config) {
-      // Reuse verified bundle variants and the existing set configuration handler.
+      // Reuse the single-product size radio buttons and frame image swatches.
       const block = document.createElement('div');
       block.className = 'gc-product-config';
-      block.innerHTML = '<h2>Size &amp; frame</h2>';
+      block.innerHTML = setOptionControls(variants);
       const cta = info.querySelector('[data-add-set]');
       const details = info.querySelector('.product-details');
-      details.before(block); block.append(config);
+      details.before(block); config.remove();
       if (cta) block.append(cta);
     }
     info.querySelector('button[data-shop]')?.remove();
@@ -774,7 +794,7 @@
     if (!info) return;
     const variant = variantFor();
     const verified = verifiedVariant(variant);
-    info.querySelector('.price').textContent = verified ? cartMoney(variant.priceCents) : 'Purchasing not yet available';
+    info.querySelector('.price').textContent = verified ? cartMoney(variant.priceCents) : '';
     info.querySelector('.choices').innerHTML = configuredSizes().map(size => `<button data-size="${esc(size)}" class="${size === state.size ? 'selected' : ''}" aria-pressed="${size === state.size}">${esc(size)}</button>`).join('');
     const availableFrames = new Set(configuredFrames());
     const groups = frameGroups.map(group => ({ ...group, items: group.items.filter(([frame]) => availableFrames.has(frame)) }));
@@ -1431,8 +1451,17 @@
     }
     if (button.dataset.size || button.dataset.frame) {
       event.preventDefault(); event.stopImmediatePropagation();
-      if (button.dataset.size && configuredSizes().includes(button.dataset.size)) { state.size = button.dataset.size; void track('size_selected'); }
-      if (button.dataset.frame && configuredFrames().includes(button.dataset.frame)) { state.frame = button.dataset.frame; void track('frame_selected'); }
+      const setVariants = state.page === 'set' ? setOptionVariants(setQuantity) : null;
+      if (button.dataset.size && (setVariants ? setVariants.some(variant => sizeLabel(variant) === button.dataset.size) : configuredSizes().includes(button.dataset.size))) {
+        state.size = button.dataset.size; void track('size_selected');
+        if (setVariants) {
+          const validFrames = setVariants.filter(variant => sizeLabel(variant) === state.size);
+          if (!validFrames.some(variant => variant.frame === state.frame) && validFrames.length) state.frame = validFrames[0].frame;
+        }
+      }
+      if (button.dataset.frame && (setVariants ? setVariants.some(variant => sizeLabel(variant) === state.size && variant.frame === button.dataset.frame) : configuredFrames().includes(button.dataset.frame))) {
+        state.frame = button.dataset.frame; void track('frame_selected');
+      }
       render();
       [...document.querySelectorAll(button.dataset.size ? '[data-size]' : '[data-frame]')].find(element => button.dataset.size ? element.dataset.size === state.size : element.dataset.frame === state.frame)?.focus({ preventScroll: true });
       return;

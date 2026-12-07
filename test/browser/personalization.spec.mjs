@@ -606,6 +606,16 @@ test('product page exposes the photo action before print configuration', async (
   expect(positions.upload).toBeLessThan(positions.config);
 });
 
+test('homepage omits the Better together and From photo to art sections', async ({ page }) => {
+  await fixture(page, { populated: false });
+  await visit(page);
+  const homepage = await page.locator('#app').innerText();
+  expect(homepage).not.toContain('Better together.');
+  expect(homepage).not.toContain('Three coordinating artworks, personalized with your pet and made to live together.');
+  expect(homepage).not.toContain('FROM PHOTO TO ART');
+  expect(homepage).not.toContain('Same favorite face. A whole new look.');
+});
+
 
 test('product format selector shows only curated verified formats and updates the product without generating', async ({ page }) => {
   const { calls } = await fixture(page, { populated: false, trio: true });
@@ -621,6 +631,9 @@ test('product format selector shows only curated verified formats and updates th
   await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
   await expect(page.locator('.detail-info .price')).toContainText('$159');
   await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(2);
+  await expect(page.locator('.gc-inline-set-info .gc-product-config select')).toHaveCount(0);
+  await expect(page.locator('.gc-inline-set-info .gc-product-config [data-size]')).toBeVisible();
+  await expect(page.locator('.gc-inline-set-info .gc-product-config [data-frame]').first()).toBeVisible();
   await expect(page.locator('.gc-format-includes')).toContainText('The Observer');
   await page.locator('[data-pdp-format="character-trio"]').click();
   await expect(page.locator('.detail-info .price')).toContainText('$219');
@@ -637,6 +650,30 @@ test('product format selector shows only curated verified formats and updates th
   await page.locator('.crumb [data-shop="Character"]').click();
   await page.locator('[data-product="character-3"]').first().click();
   await expect(page.locator('.gc-format-selector')).toHaveCount(0);
+});
+
+test('curated Duo and Gallery entry pages share the single-product detail format', async ({ page }) => {
+  await fixture(page, { populated: false, trio: true });
+  await visit(page);
+  await page.locator('.collection-card[data-shop="Character"]').click();
+  await page.locator('.gc-gallery-merch [data-curated-set="Character"]').click();
+  await expect(page.locator('.gc-set-pdp-grid')).toHaveClass(/gc-portrait-detail/);
+  await expect(page.locator('.gc-product-gallery')).toBeVisible();
+  await expect(page.locator('.gc-product-thumbnails [data-product-view]')).toHaveCount(3);
+  await expect(page.locator('.gc-inline-set-info h1')).toHaveText('The Character Gallery');
+  await expect(page.locator('.gc-format-options [data-pdp-format="character-trio"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.gc-product-upload')).toContainText('Upload a photo');
+  await expect(page.locator('.gc-product-config')).toBeVisible();
+  await expect(page.locator('.gc-product-config select')).toHaveCount(0);
+  await expect(page.locator('.gc-product-config [data-size]')).toBeVisible();
+  await expect(page.locator('.gc-product-config [data-frame]').first()).toBeVisible();
+  await page.locator('[data-pdp-format="character-duo"]').click();
+  await expect(page.locator('.gc-product-print > .stage')).toHaveCount(2);
+  await expect(page.locator('.gc-inline-set-info h1')).toHaveText('The Lounger');
+  await page.locator('.gc-product-config [data-frame="black"]').click();
+  await expect(page.locator('.gc-product-print .frame.black')).toHaveCount(2);
+  await page.locator('.gc-product-config [data-size]').first().click();
+  await expect(page.locator('.gc-product-config [data-size][aria-pressed="true"]')).toBeVisible();
 });
 
 test('product page duo preview uses one upload and only generates its two curated designs', async ({ page }) => {

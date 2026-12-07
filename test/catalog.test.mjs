@@ -294,7 +294,7 @@ test('hero pairs an original pet photo with lifestyle artwork and labels sample 
   assert.match(markup, /class="hero-source"><img src="pet.jpg"/);
   assert.match(markup, /Your photo/);
   assert.match(markup, /Art made for your home/);
-  assert.match(markup, /Illustrative example · sample photo and artwork/);
+  assert.doesNotMatch(markup, /Illustrative example · sample photo and artwork/);
   assert.doesNotMatch(markup, /class="hero-img"/);
 });
 
