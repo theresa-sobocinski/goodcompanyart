@@ -11,17 +11,50 @@
 
   function setExamples(category) {
     const group = products.filter(product => product.cat === category);
-    // Catalog samples only: no generation, even for a returning customer.
-    return group.slice(0, 3);
+    // Favor three approved designs when available, otherwise clearly show a sample.
+    const approved = group.filter(product => approvedDesign(product.id));
+    return (approved.length >= 3 ? approved : group).slice(0, 3);
+  }
+  function galleryRoom(examples, frame = 'oak') {
+    return `<div class="gc-room" role="img" aria-label="Illustrative gallery arrangement of three separately framed artwork designs"><div class="gc-room-wall"></div><div class="gc-room-floor"></div><div class="gc-room-prints">${examples.map(product => stage(product, null, frame)).join('')}</div></div>`;
   }
   function galleryMerchandising(category) {
-    const groups = category && category !== 'All' ? [category] : cats;
+    const single = Boolean(category && category !== 'All');
+    const groups = single ? [category] : cats;
     const cards = groups.map(name => {
       const examples = setExamples(name);
       if (examples.length < 3) return '';
-      return `<article class="gc-set-card"><div class="gc-set-art" aria-label="Sample three-piece gallery">${examples.map(product => stage(product, null)).join('')}</div><div class="captionline"><strong>${esc(name)} Gallery</strong><span>3 framed prints</span></div><p class="small">Three complementary designs, personalized with your pet.</p><button class="outline" data-curated-set="${esc(name)}">Explore the set →</button></article>`;
+      const bundle = approvedBundle(3);
+      const price = bundle ? `<p class="gc-set-price">${cartMoney(bundle.priceCents)} <span>· 3 framed prints</span></p>` : '';
+      return `<article class="gc-set-card ${single ? 'gc-set-feature' : ''}"><figure class="gc-set-visual">${galleryRoom(examples, state.frame)}<figcaption>Illustrative gallery arrangement</figcaption></figure><div class="gc-set-copy"><p class="gc-eyebrow">THE GALLERY COLLECTION</p><h${single ? '2' : '3'}>${esc(name)} Set</h${single ? '2' : '3'}><p>Three complementary artworks featuring your pet.</p>${price}<button class="primary" data-curated-set="${esc(name)}">Personalize the set <span aria-hidden="true">→</span></button><span class="small gc-set-reassurance">Upload once. Preview before you buy.</span></div></article>`;
     }).join('');
-    return cards ? `<section class="gc-gallery-merch section" aria-label="Gallery sets"><div class="section-title"><h2>Better together.</h2></div><p>Make a gallery of your favorite face. Choose three coordinating artworks, or start with one.</p><div class="gc-set-grid">${cards}</div></section>` : '';
+    if (!cards) return '';
+    return single ? `<section class="gc-gallery-merch gc-collection-set" aria-label="Gallery set">${cards}</section>` : `<section class="gc-gallery-merch section" aria-label="Gallery sets"><div class="section-title"><h2>Better together.</h2></div><p>Three coordinating artworks, personalized with your pet and made to live together.</p><div class="gc-set-grid">${cards}</div></section>`;
+  }
+  function refineCollection(root, category) {
+    const section = root.querySelector('section');
+    const grid = section?.querySelector('.products');
+    if (!section || !grid) return;
+    section.classList.add('gc-collection-page');
+    const crumb = section.querySelector('.crumb');
+    if (crumb) crumb.innerHTML = `<button class="link" data-home>Home</button> / <button class="link" data-shop="All">Collections</button> / ${esc(category)}`;
+    grid.classList.add('gc-collection-grid');
+    const cards = [...grid.querySelectorAll(':scope > .product')];
+    const feature = galleryMerchandising(category);
+    if (!feature) return;
+    const extra = cards.slice(3);
+    // Keep the complete catalog available. The set is presented after the first
+    // three designs, as in the editorial collection layout.
+    if (extra.length) {
+      const more = document.createElement('div');
+      more.className = 'gc-more-designs';
+      more.innerHTML = '<h2>More from this collection</h2><div class="products gc-collection-grid"></div>';
+      const moreGrid = more.querySelector('.products');
+      extra.forEach(card => moreGrid.append(card));
+      grid.after(more);
+    }
+    grid.insertAdjacentHTML('afterend', feature);
+    section.querySelector('.bundle-note')?.remove();
   }
   home = function () {
     const root = document.createElement('template');
@@ -90,8 +123,11 @@
     return `<div class="stage gallery-configured ${esc(sizeClass)}">${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${src ? `<div class="frame ${esc(frame)}"><div class="mat"><img src="${esc(src)}" alt="${esc(configured.name)} framed artwork"></div></div>` : '<div class="gallery-preview-missing" role="img" aria-label="Design sample unavailable">Sample unavailable</div>'}</div>`;
   };
   card = function (product) {
-    if (!configuredProducts.has(product.id)) return originalCard(product);
-    return `<article class="product"><button data-product="${esc(product.id)}">${stage(product)}<div class="captionline"><span>${esc(product.name)}</span><span>From $89</span></div><div class="sub">${esc(product.cat)} · Framed art</div></button></article>`;
+    const preview = state.pet?.art?.[product.id];
+    const action = preview ? 'View your artwork' : 'Personalize';
+    const prices = (catalog().variants || []).filter(verifiedVariant).map(variant => variant.priceCents);
+    const price = prices.length ? 'From ' + cartMoney(Math.min(...prices)) : 'Sample · purchasing pending';
+    return `<article class="product gc-design-card"><button data-product="${esc(product.id)}">${stage(product)}<div class="captionline"><strong>${esc(product.name)}</strong><span class="gc-design-price">${esc(price)}</span></div><div class="gc-design-action">${action} <span aria-hidden="true">→</span></div></button></article>`;
   };
   shop = function () {
     const configured = [...configuredProducts.values()];
@@ -99,7 +135,10 @@
     const all = state.cat === 'All';
     // Never pass a configured category through the legacy unescaped renderer.
     if (!all && !cats.includes(state.cat)) {
-      return `<section class="section"><div class="crumb"><button class="link" data-home>Home</button> / ${esc(state.cat)}</div><h1 class="shop-title">${esc(state.cat)}</h1><div class="tabs"><button data-shop="All">Shop all</button></div>${petbar()}<div class="products">${configured.filter(product => product.cat === state.cat).map(card).join('')}</div></section>`;
+      const root = document.createElement('template');
+      root.innerHTML = `<section class="section"><div class="crumb"><button class="link" data-home>Home</button> / ${esc(state.cat)}</div><h1 class="shop-title">${esc(state.cat)}</h1><div class="tabs"><button data-shop="All">Shop all</button></div>${petbar()}<div class="products">${configured.filter(product => product.cat === state.cat).map(card).join('')}</div></section>`;
+      refineCollection(root.content, state.cat);
+      return root.innerHTML;
     }
     const root = document.createElement('template');
     root.innerHTML = originalShop();
@@ -114,7 +153,11 @@
         section.insertAdjacentHTML('beforeend', `<div class="grouphead"><h2>${esc(style)}</h2><button class="link" data-shop="${esc(style)}">Shop collection →</button></div><div class="products">${configured.filter(product => product.cat === style).map(card).join('')}</div>`);
       }
     }
-    root.content.querySelector('.bundle-note')?.insertAdjacentHTML('beforebegin', galleryMerchandising(state.cat));
+    if (all) {
+      root.content.querySelector('.bundle-note')?.insertAdjacentHTML('beforebegin', galleryMerchandising());
+    } else {
+      refineCollection(root.content, state.cat);
+    }
     return root.innerHTML;
   };
   detail = function () {
@@ -530,12 +573,12 @@
     const companions = companionDesigns.length ? `<div class="gc-companion"><h3>Complete your ${esc(curatedCategory)} gallery</h3><p class="small">Choose companion designs. Preview only the pieces you want, then include the ready artwork in your set.</p><div class="gc-set-grid">${companionDesigns.map(product => {
       const artwork = currentArtwork(product.id);
       const isReady = artwork?.generation_status === 'ready' && Boolean(artwork.previewUrl);
-      return `<article>${isReady ? artworkStage(product, artwork, state.frame) : stage(product, null, state.frame)}<div class="captionline"><strong>${esc(product.name)}</strong></div>${isReady ? `<label class="gallery-set-choice"><input type="checkbox" data-set-artwork="${esc(artwork.id)}" ${setArtworkIds.has(artwork.id) ? 'checked' : ''}> Include in set</label>` : generationButton(product.id)}</article>`;
-    }).join('')}</div></div>` : '';
+      return `<article>${isReady ? artworkStage(product, artwork, state.frame) : stage(product, null, state.frame)}<div class="captionline"><strong>${esc(product.name)}</strong></div>${isReady ? `<label class="gallery-set-choice"><input type="checkbox" data-set-artwork="${esc(artwork.id)}" ${setArtworkIds.has(artwork.id) ? 'checked' : ''}> Include in set</label>` : !state.pet ? '<button class="outline" data-upload>Upload pet photo</button>' : generationButton(product.id)}</article>`;
+    }).join('')}</div></div>` : curatedCategory ? '<p class="small" role="status">Personalization for this collection is not available yet.</p>' : '';
     const bundle = approvedBundle();
     const savings = bundle ? Math.max(0, setQuantity * variantFor().priceCents - bundle.priceCents) : 0;
     const blocked = !bundle || selected.length !== setQuantity || addBusy || !canonicalCart || ownershipPending || pendingOperations.some(operation => operation.uncertain);
-    return `<section class="commerce-builder" aria-labelledby="setBuilderTitle"><h2 id="setBuilderTitle">${curatedCategory ? esc(curatedCategory) + " Gallery" : "Better together"}</h2><p class="small">Every piece uses the same size and frame. Choose two or three ready artworks; browsing never creates new previews.</p>${examples.length ? `<div class="gc-set-art gc-set-example" aria-label="Sample gallery layout">${examples.map(product => stage(product, null, state.frame)).join("")}</div><p class="small">Example gallery · your personalized pieces appear below.</p>` : ""}<div class="gallery-set-bar"><label>Set<select id="setQuantity"><option value="2" ${setQuantity === 2 ? 'selected' : ''}>Duo · 2 pieces</option><option value="3" ${setQuantity === 3 ? 'selected' : ''}>Gallery · 3 pieces</option></select></label><label>Size<select id="setSize">${configuredSizes().map(size => `<option ${size === state.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select id="setFrame">${configuredFrames().map(frame => `<option value="${esc(frame)}" ${frame === state.frame ? 'selected' : ''}>${esc(frameLabel(frame))}</option>`).join('')}</select></label><label class="gallery-set-choice"><input id="allSetPets" type="checkbox" ${allSetPets ? 'checked' : ''}> Show all my pets</label><span role="status">${selected.length} pieces selected · ${setQuantity} needed</span></div><div class="commerce-wall" data-set-wall>${selected.map(artwork => {
+    return `<section class="commerce-builder" aria-labelledby="setBuilderTitle"><h2 id="setBuilderTitle">${curatedCategory ? esc(curatedCategory) + " Gallery" : "Better together"}</h2><p class="small">Every piece uses the same size and frame. Choose two or three ready artworks; browsing never creates new previews.</p>${examples.length ? `<figure class="gc-builder-room">${galleryRoom(examples, state.frame)}<figcaption class="small">Example gallery · your personalized pieces appear below.</figcaption></figure>` : ""}<div class="gallery-set-bar"><label>Set<select id="setQuantity"><option value="2" ${setQuantity === 2 ? 'selected' : ''}>Duo · 2 pieces</option><option value="3" ${setQuantity === 3 ? 'selected' : ''}>Gallery · 3 pieces</option></select></label><label>Size<select id="setSize">${configuredSizes().map(size => `<option ${size === state.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select id="setFrame">${configuredFrames().map(frame => `<option value="${esc(frame)}" ${frame === state.frame ? 'selected' : ''}>${esc(frameLabel(frame))}</option>`).join('')}</select></label><label class="gallery-set-choice"><input id="allSetPets" type="checkbox" ${allSetPets ? 'checked' : ''}> Show all my pets</label><span role="status">${selected.length} pieces selected · ${setQuantity} needed</span></div><div class="commerce-wall" data-set-wall>${selected.map(artwork => {
       const product = products.find(product => product.id === artwork.design_id);
       const pet = snapshot.pets.find(pet => pet.id === artwork.pet_id);
       return `<figure>${artworkStage(product, artwork, state.frame)}<figcaption>${esc(product.name)} · ${esc(pet?.name || 'Your pet')} · ${esc(versionLabel(artwork))}<button class="link" data-unset-artwork="${esc(artwork.id)}" aria-label="Remove ${esc(product.name)} from set">Remove</button></figcaption></figure>`;
@@ -626,6 +669,14 @@
         ? `<button class="link" data-close-builder>← Back to my artwork</button>${setBuilder()}`
         : '<aside class="gallery-duo-intro"><div><h2>Make it a pair</h2><p class="small">Two favorite styles, two pets, or a matching pair for your wall. Build a Duo when you’re ready.</p></div><button class="outline" data-open-builder>Build a Duo</button></aside>' }));
       if (!builderOpen) document.querySelectorAll('.gallery-set-choice').forEach(element => element.remove());
+      else if (curatedCategory) {
+        // A ready piece appears in the set builder and in artwork history. Give
+        // it a single selection control to avoid conflicting duplicate checkboxes.
+        const companionIds = new Set([...document.querySelectorAll('.gc-companion [data-set-artwork]')].map(input => input.dataset.setArtwork));
+        document.querySelectorAll('.gallery-version [data-set-artwork]').forEach(input => {
+          if (companionIds.has(input.dataset.setArtwork)) input.closest('label')?.remove();
+        });
+      }
       $('.gallery-controls')?.insertAdjacentHTML('afterend', photoNotice()); renderCart();
     }
     else {
@@ -665,6 +716,13 @@
     }
     if (!generationAvailable()) {
       document.querySelectorAll('[data-upload]').forEach(button => { button.title = 'Upload and save a private photo without AI artwork'; });
+    }
+    if (state.page === 'shop') {
+      const petbarElement = $('.petbar');
+      if (petbarElement) {
+        const subtitle = petbarElement.querySelector('.small');
+        if (subtitle) subtitle.textContent = state.pet ? 'Choose a design to preview with your saved photo.' : 'Upload once, personalize any design.';
+      }
     }
     if (state.page === 'home' || state.page === 'shop') {
       const verifiedPrices = (catalog().variants || []).filter(verifiedVariant).map(variant => variant.priceCents);
