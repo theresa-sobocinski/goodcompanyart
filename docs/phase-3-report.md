@@ -67,7 +67,7 @@ Enabling a rule requires approval plus conservative cost/margin validation. A tr
 - No raw card collection. Legacy demo checkout cannot be rendered by the active gallery flow.
 - Immutable attempt parameters stored before Stripe creation and reused exactly on ambiguous retries. Bound sessions retrieved/reused; verified expired sessions can be retired. Unbound attempts at least 23 hours old require reconciliation instead of risking a duplicate create after provider key retention.
 - Metadata contains internal order/cart/attempt identifiers, no photos, storage URLs or customer addresses. Private personalized images are not passed into Stripe product_data.images.
-- Goodcompany/legal entity/public name and statement descriptor are account-level manual setup; these were not changed or verified.
+- companion piece/legal entity/public name and statement descriptor are account-level manual setup; these were not changed or verified.
 - Tax flag requires confirmed registration/code configuration plus read-only account settings, active registrations, canonical product-code and mode verification for new taxed attempts. Exclusive tax applies only where account registrations support it. No registrations are created. Actual tax is stored from verified Stripe payment data.
 - **Real sandbox Checkout, wallets and tax calculations have not been tested.** Local tests use the real Stripe SDK with loopback transport fixtures.
 
@@ -123,7 +123,7 @@ The checkout cost snapshot calculates contribution from merchandise-after-discou
 2. Verify Artelo IDs/specifications, actual mat inclusion, glazing/hardware, outer geometry, shipping brackets, production/delivery promises and physical samples. Supplier mockups remain schematics until verified.
 3. Confirm shipping policy, single/bundle profitability, targets and cost reserves before enabling approvals. Seeded proposals must not be mistaken for approval.
 4. Configure an isolated Stripe sandbox, restricted permissions, webhook subscription/signing secret and shipping rates. Perform real success/decline/async/refund/dispute replay testing, including taxability_reason for registered jurisdictions.
-5. Confirm legal entity, public Goodcompany business name, descriptor, support email and shipping/returns copy.
+5. Confirm legal entity, public companion piece business name, descriptor, support email and shipping/returns copy.
 6. Confirm legally applicable tax registrations/classification with the business/adviser. No nationwide registration assumption or tax-authority registration is made.
 7. Confirmation intents queue exactly once; **no transactional email provider/delivery worker is configured or implemented**. Do not report emails as sent. Guest order access requires the existing browser cookie or linked account; cookie-loss email-link recovery is not implemented.
 8. **Approved external promotions are not implemented**; promotion codes remain disabled. Bundle discounts are implemented.

@@ -61,8 +61,10 @@ export async function processPhoto(bytes) {
   }
 }
 
-export async function prepareArtwork(bytes) {
-  const metadata = await sharp(bytes, { failOn: 'warning' }).metadata();
+export async function prepareArtwork(bytes, { background } = {}) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 50 * 1024 * 1024 ||
+    (background != null && !/^#[a-fA-F0-9]{6}$/.test(background))) throw new Error('Invalid generated artwork.');
+  const metadata = await sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_PHOTO_PIXELS }).metadata();
   if (!['png', 'jpeg', 'webp'].includes(metadata.format) || (metadata.pages ?? 1) !== 1) {
     throw new Error('Unsupported generated artwork.');
   }
@@ -73,14 +75,15 @@ export async function prepareArtwork(bytes) {
   const left = Math.floor((width - sourceWidth) / 2);
   const top = Math.floor((height - sourceHeight) / 2);
   const edges = { left, top, right: width - sourceWidth - left, bottom: height - sourceHeight - top };
-  const image = sharp(bytes, { failOn: 'warning' }).autoOrient().withIccProfile('srgb');
-  if (Object.values(edges).some(Boolean)) image.extend({ ...edges, extendWith: 'copy' });
+  const image = sharp(bytes, { failOn: 'warning', limitInputPixels: MAX_PHOTO_PIXELS }).autoOrient().withIccProfile('srgb');
+  if (background) image.flatten({ background });
+  if (Object.values(edges).some(Boolean)) image.extend(background ? { ...edges, background } : { ...edges, extendWith: 'copy' });
   const master = await image.png().toBuffer();
   const browser = (w, h, quality) => sharp(master).resize(w, h, { fit: 'inside', withoutEnlargement: true })
     .withIccProfile('srgb').webp({ quality }).toBuffer();
   const [preview, thumbnail, actual] = await Promise.all([browser(750, 1000, 85), browser(240, 320, 76), sharp(master).metadata()]);
   return { master, preview, thumbnail, width: actual.width, height: actual.height,
     mime: `image/${metadata.format}`, hash: createHash('sha256').update(master).digest('hex'),
-    normalizationMethod: Object.values(edges).some(Boolean) ? 'canvas-edge-extension' : 'identity',
+    normalizationMethod: Object.values(edges).some(Boolean) ? (background ? 'canvas-background-extension' : 'canvas-edge-extension') : 'identity',
     cropConfiguration: { x: 0, y: 0, width: sourceWidth, height: sourceHeight, ...edges } };
 }

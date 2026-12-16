@@ -1,10 +1,19 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { confirmationLink } from './order-confirmation.mjs';
+import { renderTransactionalEmail, subjects } from './emails/transactional.mjs';
+import { emailThumbnailUrl, emailDigitalDownloadUrl } from './email-assets.mjs';
+import { trackingUrl } from './supplier-lifecycle.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const EMAIL = /^[^\s@<>\x00-\x1f]+@[^\s@<>\x00-\x1f]+\.[^\s@<>\x00-\x1f]+$/;
 const EVENTS = new Set(['email.sent', 'email.delivered', 'email.bounced', 'email.failed', 'email.complained', 'email.suppressed', 'email.delivery_delayed']);
 const validEmail = value => typeof value === 'string' && value.length <= 254 && EMAIL.test(value);
 const list = value => String(value || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
+const legacySubjects = { ...subjects, confirmation: 'Your Goodcompany order is confirmed!' };
+export const communicationSender = (env, version = 4) => {
+  if (version >= 4 && env.RESEND_FROM_NAME && env.RESEND_FROM_NAME !== 'The Companion Piece') throw new Error('communications_sender_invalid');
+  return `${version < 4 ? 'Goodcompany' : env.RESEND_FROM_NAME || 'The Companion Piece'} <${env.RESEND_FROM_EMAIL}>`;
+};
 export const escapeEmailHtml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /** Configuration approvals are explicit deployment attestations, not DNS verification. */
@@ -13,15 +22,50 @@ export function communicationsPolicy(env = process.env, recipient, livemode = fa
   if (!validEmail(recipient) || !validEmail(env.RESEND_FROM_EMAIL) || !env.RESEND_API_KEY || env.RESEND_DOMAIN_VERIFIED !== 'true') return false;
   const domain = env.RESEND_FROM_EMAIL.split('@')[1].toLowerCase();
   const deployedProduction = env.APP_ENV === 'production' && (!env.VERCEL_ENV || env.VERCEL_ENV === 'production');
-  if (env.COMMUNICATIONS_MODE === 'production') return deployedProduction && env.RESEND_ALLOW_PRODUCTION_SEND === 'true' && livemode;
+  if (env.COMMUNICATIONS_MODE === 'production') return deployedProduction && env.RESEND_ALLOW_PRODUCTION_SEND === 'true' && livemode
+    && env.RESEND_FROM_EMAIL === 'orders@thecompanionpiece.com' && env.RESEND_REPLY_TO_EMAIL === 'hello@thecompanionpiece.com'
+    && env.RESEND_REPLY_TO_VERIFIED === 'true' && env.RESEND_WEBHOOK_SECRET?.startsWith('whsec_')
+    && env.APP_ORIGIN === 'https://thecompanionpiece.com' && Number.isFinite(Date.parse(env.COMMUNICATIONS_PRODUCTION_NOT_BEFORE));
+  // Explicit root-domain test exception: never changes live-mode eligibility or
+  // redirects a recipient. Only the owner's fixed inbox can receive real tests.
+  const isolatedRootTest = env.RESEND_ROOT_DOMAIN_TEST_APPROVED === 'true'
+    && env.RESEND_FROM_EMAIL === 'orders@thecompanionpiece.com'
+    && env.RESEND_TEST_RECIPIENT === 'goodcompanyorders@gmail.com'
+    && recipient.toLowerCase() === 'goodcompanyorders@gmail.com';
   return !deployedProduction && env.APP_ENV !== 'production' && env.VERCEL_ENV !== 'production' && !livemode
     && env.RESEND_SANDBOX_ALLOWLIST_VERIFIED === 'true' && list(env.RESEND_SANDBOX_RECIPIENTS).includes(recipient.toLowerCase())
-    && list(env.RESEND_NONPRODUCTION_DOMAINS).includes(domain)
+    && (!env.RESEND_TEST_RECIPIENT || (validEmail(env.RESEND_TEST_RECIPIENT) && recipient.toLowerCase() === env.RESEND_TEST_RECIPIENT.toLowerCase()))
+    && (isolatedRootTest || (list(env.RESEND_NONPRODUCTION_DOMAINS).includes(domain)
     && Boolean(env.RESEND_PRODUCTION_DOMAIN) && domain !== env.RESEND_PRODUCTION_DOMAIN.toLowerCase()
-    && !domain.endsWith(`.${env.RESEND_PRODUCTION_DOMAIN.toLowerCase()}`);
+    && !domain.endsWith(`.${env.RESEND_PRODUCTION_DOMAIN.toLowerCase()}`)));
 }
 
-export function buildCommunication(job, env = process.env) {
+/** Versioned, deterministic payload. Never rebuild a persisted provider request. */
+export async function buildTransactionalCommunication(job, env = process.env) {
+  if (![3, 4].includes(job.template_version)) return buildCommunication(job, env, { secureConfirmation: true });
+  const orderId = job.order_id ?? job.sandbox_order_id;
+  if (!subjects[job.kind] || !UUID.test(orderId || '') || !UUID.test(job.id || '')
+    || !validEmail(env.RESEND_REPLY_TO_EMAIL) || !validEmail(env.COMMERCE_SUPPORT_EMAIL || env.RESEND_REPLY_TO_EMAIL)) throw new Error('communications_template_invalid');
+  const snapshot = job.email_data;
+  if (!snapshot || !Array.isArray(snapshot.items) || !snapshot.items.length || !Number.isFinite(Date.parse(snapshot.createdAt))) throw new Error('communications_snapshot_invalid');
+  const readyIds = job.template_version === 4 ? snapshot.readyDigitalVersionIds : [];
+  if (job.template_version === 4 && (!Array.isArray(readyIds) || readyIds.some(id => !UUID.test(id)))) throw new Error('communications_prepare_required');
+  const purchased = snapshot.items.filter(item => item.digitalAddon === true && Number.isSafeInteger(item.digitalAddonPriceCents) && item.digitalAddonPriceCents > 0);
+  if (readyIds.some(id => !purchased.some(item => item.artworkVersionId === id))) throw new Error('communications_digital_not_purchased');
+  const items = job.kind === 'digital' ? purchased.filter(item => job.template_version === 3 || readyIds.includes(item.artworkVersionId)) : snapshot.items;
+  if (!items.length) throw new Error('communications_digital_not_purchased');
+  const data = { ...snapshot, customerName: snapshot.customerName || snapshot.shippingAddress?.name,
+    items: items.map(item => ({ ...item, thumbnailUrl: emailThumbnailUrl(job, item, env) })),
+    orderUrl: confirmationLink(orderId, job.id, job.created_at, env),
+    digitalDownloads: purchased.filter(item => readyIds.includes(item.artworkVersionId)).map(item => ({ ...item, downloadUrl: emailDigitalDownloadUrl(job, item, env) })),
+    shipments: (snapshot.shipments || []).map(shipment => ({ carrier: shipment.carrier, trackingNumber: shipment.trackingNumber, trackingUrl: trackingUrl(shipment.trackingUrl), estimatedArrival: shipment.estimatedArrival })) };
+  if (job.kind === 'shipping' && (!data.shipments.length || data.shipments.some(shipment => !shipment.trackingNumber || (job.template_version === 4 && (!shipment.carrier || !shipment.trackingUrl))))) throw new Error('communications_shipping_not_ready');
+  const rendered = await renderTransactionalEmail({ kind: job.kind, data, supportEmail: env.COMMERCE_SUPPORT_EMAIL || env.RESEND_REPLY_TO_EMAIL });
+  return { from: communicationSender(env, job.template_version), to: [job.recipient], reply_to: env.RESEND_REPLY_TO_EMAIL,
+    subject: (job.template_version === 3 ? legacySubjects : subjects)[job.kind], ...rendered };
+}
+
+export function buildCommunication(job, env = process.env, { secureConfirmation = false } = {}) {
   const businessAlert = job.template_version === 2 && job.kind === 'operations'
     && typeof job.source_key === 'string' && job.source_key.startsWith('business-alert:')
     && job.order_id == null && job.source_job_id == null;
@@ -48,8 +92,14 @@ export function buildCommunication(job, env = process.env) {
     // Existing route calls getOrder after guest cookie/account ownership checks.
     // This is an opaque identifier, not an access token. A different device must sign in.
     link = new URL(`/api/orders/${job.order_id}`, origin).href;
+    if (secureConfirmation && job.kind === 'confirmation') link = confirmationLink(job.order_id, job.id, job.created_at, env);
   }
   const [subject, copy] = message;
+  if (secureConfirmation && job.kind === 'confirmation') {
+    return { from: `Goodcompany <${env.RESEND_FROM_EMAIL}>`, to: [job.recipient], subject,
+      html: `<div style="background:#f4f3f0;color:#151515;padding:32px;font-family:Georgia,serif"><h1>Goodcompany</h1><h2>${escapeEmailHtml(subject)}</h2><p>${escapeEmailHtml(copy)}</p><p><a href="${escapeEmailHtml(link)}">View your order</a></p><p>This private link expires after 30 days. Do not forward it.</p></div>`,
+      text: `Goodcompany\n\n${copy}\n\nView your order: ${link}\n\nThis private link expires after 30 days. Do not forward it.` };
+  }
   const text = `Goodcompany\n\n${copy}${link ? `\n\nView your order (existing session or account required): ${link}` : ''}`;
   const html = `<div style="background:#f4f3f0;color:#151515;padding:32px;font-family:Georgia,serif"><h1 style="color:#151515">Goodcompany</h1><h2>${escapeEmailHtml(subject)}</h2><p>${escapeEmailHtml(copy)}</p>${link ? `<p style="color:#676763"><a style="color:#151515" href="${escapeEmailHtml(link)}">View your order</a> (existing session or account required)</p>` : ''}</div>`;
   return { from: `Goodcompany <${env.RESEND_FROM_EMAIL}>`, to: [job.recipient], subject, html, text };
@@ -64,14 +114,29 @@ export async function communicationsRpc(client, name, params = {}) {
 /** Call only with the persisted payload returned by communications_begin_send. */
 export async function sendCommunication(job, { env = process.env, fetch: request = globalThis.fetch, now = Date.now() } = {}) {
   if (!communicationsPolicy(env, job.recipient, job.livemode)) return { outcome: 'review', failure: 'sending_not_approved' };
+  if (env.RESEND_ROOT_DOMAIN_TEST_APPROVED === 'true' && job.template_version !== 4)
+    return { outcome: 'review', failure: 'branded_test_template_required' };
+  if (job.livemode && (job.template_version !== 4 || Date.parse(job.created_at) < Date.parse(env.COMMUNICATIONS_PRODUCTION_NOT_BEFORE)
+    || !Number.isFinite(Date.parse(job.created_at)))) return { outcome: 'review', failure: 'production_job_not_eligible' };
+  if ([3, 4].includes(job.template_version) && env.COMMUNICATIONS_MODE === 'sandbox'
+    && (!validEmail(env.RESEND_TEST_RECIPIENT) || job.recipient.toLowerCase() !== env.RESEND_TEST_RECIPIENT.toLowerCase())) return { outcome: 'review', failure: 'test_recipient_not_approved' };
   if (!Number.isFinite(Date.parse(job.first_attempt_at)) || now - Date.parse(job.first_attempt_at) >= 23 * 3600_000) return { outcome: 'review', failure: 'idempotency_window_expired' };
   if (!job.request_payload || !job.provider_request_key) return { outcome: 'review', failure: 'request_not_persisted' };
-  if (job.request_payload.from !== `Goodcompany <${env.RESEND_FROM_EMAIL}>` || job.request_payload.to?.length !== 1
+  if (job.request_payload.from !== communicationSender(env, job.template_version) || job.request_payload.to?.length !== 1
     || job.request_payload.to[0] !== job.recipient) return { outcome: 'review', failure: 'request_configuration_changed' };
   try {
-    if (JSON.stringify(job.request_payload) !== JSON.stringify(buildCommunication(job, env))) {
+    // Payload-format revision, not a database template mutation. Persisted v1
+    // bodies retain the exact legacy request; only newly built bodies get links.
+    const secureConfirmation = job.kind === 'confirmation' && typeof job.request_payload.text === 'string'
+      && job.request_payload.text.includes('#confirmation=');
+    const expected = [3, 4].includes(job.template_version) ? job.request_payload : buildCommunication(job, env, { secureConfirmation });
+    // V3 rendering is frozen at begin_send; changing renderer versions must not
+    // change a retry's bytes. Identity and recipient remain fenced below.
+    if ([3, 4].includes(job.template_version) && (!subjects[job.kind] || expected.subject !== (job.template_version === 3 ? legacySubjects : subjects)[job.kind]
+      || expected.reply_to !== env.RESEND_REPLY_TO_EMAIL || !validEmail(expected.reply_to)
+      || typeof expected.html !== 'string' || typeof expected.text !== 'string')) return { outcome: 'review', failure: 'request_configuration_changed' };
+    if (JSON.stringify(job.request_payload) !== JSON.stringify(expected)) {
       // Postgres JSONB may reorder keys; compare each fixed provider field.
-      const expected = buildCommunication(job, env);
       if (Object.keys(job.request_payload).length !== Object.keys(expected).length
         || Object.keys(expected).some(key => JSON.stringify(expected[key]) !== JSON.stringify(job.request_payload[key]))) return { outcome: 'review', failure: 'request_configuration_changed' };
     }

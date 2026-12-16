@@ -1,4 +1,22 @@
 (() => {
+  // Hash credentials never reach the server. Suppress indexing locally too,
+  // including private SPA views that keep the public homepage URL unchanged.
+  function protectPrivateIndexing() {
+    const publicKeys = new Set(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id', 'fbclid', 'gclid', 'msclkid']);
+    const privateUrl = location.hash || [...new URLSearchParams(location.search).keys()].some(key => !publicKeys.has(key));
+    if (!privateUrl && (typeof state === 'undefined' || (state.page === 'home' && !state.pet))) return;
+    if ([...document.querySelectorAll('meta[name="robots"]')].some(meta => /\bnoindex\b/.test(meta.content))) return;
+    // Do not mutate React-owned head nodes: hydration can recreate them.
+    let robots = document.querySelector('meta[data-private-indexing]');
+    if (!robots) {
+      robots = document.createElement('meta'); robots.setAttribute('name', 'robots');
+      robots.setAttribute('data-private-indexing', 'true'); document.head.appendChild(robots);
+    }
+    robots.setAttribute('content', 'noindex, nofollow, noarchive, nosnippet, noimageindex');
+  }
+  protectPrivateIndexing();
+  window.addEventListener('hashchange', protectPrivateIndexing);
+  window.addEventListener('popstate', protectPrivateIndexing);
   const store = window.goodcompanyStore;
   if (!store) return;
   const originalRender = render;
@@ -9,9 +27,39 @@
   const originalDetail = detail;
   const originalHome = home;
 
+  // Public display derivatives only: never resize private photos, signed URLs,
+  // generation references, or print masters through the storefront pipeline.
+  const responsiveSamples = new Set(['desktop-dog-no-mat-v1.webp',
+    'ink-example-portrait-v3.png', 'study-pug-example-v2.png', 'rouge-example-v1.png',
+    'boop-example-v1.png', 'belly-example-v1.png', 'character-portrait-example-v1.png',
+    'martini-example-v1.png', 'bath-example-v1.png', 'martini-dachshund-example-v2.png',
+    'dashschund-portrait.png', 'dachschund-after.png', 'belly-up-black-and-tan-dachshund.png',
+    'dashschund-after-charc.png', 'dachshund-bubble-bath-portrait-v1.png']);
+  function optimizeDisplayImages(root) {
+    root.querySelectorAll('img').forEach(image => {
+      const src = image.getAttribute('src');
+      if (!src?.startsWith('/artwork/') || !responsiveSamples.has(src.slice(9))) return;
+      const name = src.slice(9).replace(/\.(png|webp)$/, '');
+      const hero = image.classList.contains('hero-room');
+      const widths = hero ? [480, 960, 1600, 2400] : [480, 960];
+      image.srcset = widths.map(width => `/artwork/display/${name}-${width}-v1.webp ${width}w`).join(', ');
+      // The 3:1 cover is heavily cropped with object-fit: cover. Its source
+      // needs more pixels than the narrow visible opening to remain sharp.
+      image.sizes = hero ? '(max-width: 850px) 1600px, 2400px' : image.closest('.gc-product-gallery')
+        ? '(max-width: 850px) 90vw, 600px' : '(max-width: 600px) 45vw, 320px';
+      image.decoding = 'async';
+      if (hero) image.fetchPriority = 'high';
+    });
+  }
+
+  // MVP launch gate. Flip the first value to true to re-enable curated sets.
+  // Browser tests can also opt in before loading via the global override.
+  const ARTWORK_SETS_ENABLED = false || window.__GOODCOMPANY_ARTWORK_SETS_ENABLED === true;
+  // Keep the launch purchase flow focused. Existing artwork remains saved.
+  const ARTWORK_MANAGEMENT_ENABLED = false || window.__GOODCOMPANY_ARTWORK_MANAGEMENT_ENABLED === true;
+
   // Explicitly curated compositions. A design may belong to no sets at all.
   const curatedFormats = [
-    { id: 'oil-trio', category: 'Oil', designIds: ['oil-0','oil-1','oil-2'] },
     { id: 'character-duo', category: 'Character', designIds: ['character-1','character-0'] },
     { id: 'character-trio', category: 'Character', designIds: ['character-1','character-0','character-2'] },
     { id: 'sketchbook-trio', category: 'Sketchbook', designIds: ['sketchbook-0','sketchbook-1','sketchbook-2'] }
@@ -36,9 +84,10 @@
     return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host.endsWith('.localhost') || sandboxMode();
   }
   function visibleFormat(set) {
-    return formatPreviewMode() || sellableFormat(set);
+    return ARTWORK_SETS_ENABLED && (formatPreviewMode() || sellableFormat(set));
   }
   function formatSelector(product, active = 'single') {
+    if (!ARTWORK_SETS_ENABLED) return '';
     const options = formatsFor(product).filter(visibleFormat);
     if (!options.length) return '';
     const choices = [{ id: 'single', designIds: [product.id] }, ...options];
@@ -52,6 +101,7 @@
     return `<div class="gc-room" role="img" aria-label="Illustrative gallery arrangement of ${examples.length} separately framed artwork designs"><div class="gc-room-wall"></div><div class="gc-room-floor"></div><div class="gc-room-prints">${examples.map(product => stage(product, pet, frame)).join('')}</div></div>`;
   }
   function galleryMerchandising(category) {
+    if (!ARTWORK_SETS_ENABLED) return '';
     const single = Boolean(category && category !== 'All');
     const groups = single ? [category] : cats;
     const cards = groups.map(name => {
@@ -67,6 +117,8 @@
     return single ? `<section class="gc-gallery-merch gc-collection-set" aria-label="Gallery set">${cards}</section>` : `<section class="gc-gallery-merch section" aria-label="Gallery sets"><div class="section-title"><h2>Better together.</h2></div><p>Three coordinating artworks, personalized with your pet and made to live together.</p><div class="gc-set-grid">${cards}</div></section>`;
   }
   function refineCollection(root, category) {
+    // Collection browsing stays focused on designs, not gallery management.
+    root.querySelectorAll('.petbar').forEach(element => element.remove());
     const section = root.querySelector('section');
     const grid = section?.querySelector('.products');
     if (!section || !grid) return;
@@ -101,7 +153,7 @@
     return { text: prices.length ? 'From ' + cartMoney(Math.min(...prices)).replace(/\.00$/, '') : '', estimated: !approved.length && preview.length > 0 };
   }
   function homeArtworkOrder() {
-    const ids = ['oil-0','character-1','sketchbook-0','character-0','oil-2','sketchbook-1'];
+    const ids = ['oil-0','character-1','sketchbook-0','lifestyle-0','oil-2','sketchbook-1'];
     const ranked = ids.map(id => products.find(product => product.id === id)).filter(Boolean);
     return [...ranked, ...products.filter(product => !ranked.includes(product))];
   }
@@ -112,12 +164,11 @@
     const visible = homeShowAll ? all : all.slice(0, 6);
     const price = homeStartingPrice();
     return `<section id="home-artwork" class="section gc-home-artwork" aria-labelledby="home-artwork-title">
-      <div class="gc-home-heading"><div><h2 id="home-artwork-title">Shop artwork.</h2><p>Choose a design you love and personalize it with a photo of your pet.</p></div><button type="button" class="link" data-shop="All">View full catalog <span aria-hidden="true">→</span></button></div>
+      <div class="gc-home-heading"><div><h2 id="home-artwork-title">Choose your design.</h2><p>Find a design you love and personalize it with a photo of your pet.</p></div><button type="button" class="link" data-shop="All">View full catalog <span aria-hidden="true">→</span></button></div>
       <div class="gc-home-filters" role="group" aria-label="Filter artwork by art style">${['All',...allStyles].map(style => `<button type="button" data-home-style="${esc(style)}" aria-pressed="${filter === style}">${esc(style === 'All' ? 'All artwork' : style)}</button>`).join('')}</div>
       <div class="gc-home-artwork-grid">${visible.map(product => {
-        const personalized = Boolean(state.pet?.art?.[product.id]);
-        const visual = stage(product, personalized ? state.pet : null, 'oak');
-        return `<article class="gc-home-artwork-card"><button type="button" data-product="${esc(product.id)}" aria-label="${esc(product.name)}, ${esc(product.cat)}${price.text ? ', ' + esc(price.text) : ''}">${visual}<div class="gc-home-card-meta"><strong>${esc(product.name)}</strong>${price.text ? `<span class="gc-home-card-price">${esc(price.text)}</span>` : ''}</div><div class="gc-home-card-style">${esc(product.cat)}${personalized ? ' · Your artwork' : ''}</div></button></article>`;
+        const visual = stage(product, null, 'oak');
+        return `<article class="gc-home-artwork-card"><button type="button" class="gc-home-artwork-link" data-product="${esc(product.id)}" aria-label="${esc(product.name)}, ${esc(product.cat)}${price.text ? ', ' + esc(price.text) : ''}">${visual}<div class="gc-home-card-meta"><strong>${esc(product.name)}</strong>${price.text ? `<span class="gc-home-card-price">${esc(price.text)}</span>` : ''}</div><div class="gc-home-card-style">${esc(product.cat)}</div></button><button type="button" class="outline gc-home-personalize" data-product="${esc(product.id)}">Personalize</button></article>`;
       }).join('')}</div>
       ${price.estimated ? '<p class="gc-home-preview-price">Catalog preview pricing · purchasing opens after supplier verification.</p>' : ''}
       ${all.length > 6 ? `<div class="gc-home-more"><button type="button" class="outline" data-home-more aria-expanded="${homeShowAll}">${homeShowAll ? 'Show fewer designs' : 'View all ' + all.length + ' designs'} <span aria-hidden="true">${homeShowAll ? '↑' : '→'}</span></button></div>` : ''}
@@ -140,6 +191,29 @@
       return `<article class="gc-home-set-card"><button type="button" data-curated-set="${esc(set.category)}" data-set-count="${quantity}" aria-label="Explore ${esc(set.category)} ${label}"><div class="gc-home-set-visual" data-count="${quantity}">${galleryRoom(items,"oak")}</div><div class="gc-home-card-meta"><strong>${esc(set.category)} ${label}</strong>${price ? `<span class="gc-home-card-price">From ${cartMoney(price.cents).replace(/\.00$/, "")}</span>` : ""}</div><div class="gc-home-card-style">${quantity} framed prints${price?.saving ? ` · Save ${cartMoney(price.saving).replace(/\.00$/, "")} at starting price` : ""}${!available ? " · Example set" : ""}</div></button></article>`;
     }).join("")}</div></section>`;
   }
+  function shippingPolicyCopy() {
+    const settings = catalog().settings || {};
+    const rate = settings.standardShippingCents;
+    const threshold = settings.freeShippingThresholdCents;
+    if (!centsValid(rate) || !centsValid(threshold)) return 'Shipping costs are shown in your bag when available.';
+    return `Standard shipping is ${cartMoney(rate)}. Orders of ${cartMoney(threshold).replace(/\.00$/, '')} or more ship free.`;
+  }
+  function freeShippingCopy() {
+    if (canonicalCart?.items?.length && canonicalCart.shippingVerified === true && canonicalCart.shippingCents === 0) return 'Your bag qualifies for free shipping';
+    const threshold = catalog().settings?.freeShippingThresholdCents;
+    return centsValid(threshold) ? `Free shipping on orders of ${cartMoney(threshold).replace(/\.00$/, '')} or more` : 'Shipping calculated in your bag';
+  }
+  const shippingDeliveryCopy = 'Each piece is made especially for you. Most orders are expected to arrive within 5–8 business days, including printing, framing, and shipping.';
+  const shippingReturnsCopy = "Because every piece is made especially for you, we're unable to accept returns or exchanges for a change of mind, except where required by law. However, if your artwork arrives damaged or incorrect, please get in touch and we'll make it right.";
+  function storefrontFaq() { return [
+    ['Can I see my artwork before purchasing?', 'Absolutely! Simply upload a photo of your pet and explore our artwork. Previews are completely free, so you can find your favorite before placing an order.'],
+    ['What kind of photo should I upload?', "A clear, well-lit photo that shows your pet's face works best. No professional photography needed. Your favorite photo from your camera roll will do."],
+    ['Does my artwork come framed and ready to hang?', 'Yes! Every piece is professionally printed, framed in your chosen finish, and delivered ready to hang.'],
+    ['When will my order arrive?', "Each piece is made especially for you. Most orders are expected to arrive within 5–8 business days, including printing, framing, and shipping. We'll send you tracking information as soon as your order is on its way."],
+    ['How much does shipping cost?', shippingPolicyCopy()],
+    ['Do you ship internationally?', 'We currently only ship within the contiguous United States.'],
+    ['What is your return policy?', shippingReturnsCopy]
+  ]; }
   home = function () {
     const root = document.createElement('template');
     root.innerHTML = originalHome();
@@ -147,21 +221,27 @@
     const copy = hero?.querySelector('.hero-copy');
     if (copy) {
       copy.querySelector('h1').innerHTML = 'Your pet,<br>turned into art.';
-      copy.querySelector('p').textContent = 'Personalized, framed artwork made from a photo of your pet.';
+      copy.querySelector('p').textContent = 'Personalized artwork from your favorite pet photo. Framed and ready to hang.';
       const price = homeStartingPrice();
       const primary = copy.querySelector('.primary');
       primary.removeAttribute('data-upload');
       primary.removeAttribute('data-shop');
       primary.setAttribute('data-start-shopping', '');
-      primary.textContent = 'Shop artwork →';
+      primary.textContent = 'Upload your pet →';
       if (price.text) primary.insertAdjacentHTML('beforebegin', '<div class="gc-hero-price">' + esc(price.text) + (price.estimated ? ' <span>· Catalog preview</span>' : '') + '</div>');
       copy.querySelector('.small').textContent = 'Free preview. No purchase necessary.';
-      copy.insertAdjacentHTML('beforeend', '<div class="gc-hero-reassurance gc-reassurance" aria-label="Product benefits"><div><i data-lucide="image" aria-hidden="true"></i><strong>Made from your photo</strong></div><div><i data-lucide="eye" aria-hidden="true"></i><strong>Preview before you buy</strong></div><div><i data-lucide="frame" aria-hidden="true"></i><strong>Framed artwork</strong></div></div>');
-      // The existing source photo and room imagery are illustrative; do not imply they are a verified before/after pair.
+      copy.insertAdjacentHTML('beforeend', '<div class="gc-hero-reassurance gc-reassurance" aria-label="Product benefits"><div><i data-lucide="image" aria-hidden="true"></i><strong>Made from your photo</strong></div><div><i data-lucide="eye" aria-hidden="true"></i><strong>Preview before you buy</strong></div><div><i data-lucide="frame" aria-hidden="true"></i><strong>Ready to hang</strong></div></div>');
       hero.querySelector('.hero-transform-arrow')?.remove();
       hero.querySelector('.hero-source')?.remove();
       hero.querySelector('.hero-art-label')?.remove();
       hero.querySelector('.hero-transformation')?.setAttribute('aria-label','Example framed pet artwork displayed at home');
+      // Preserve the original cover photograph; only the two artwork openings
+      // are retouched in this display-only derivative (no scene replacement).
+      const cover = hero.querySelector('.hero-room');
+      if (cover) {
+        cover.src = '/artwork/desktop-dog-no-mat-v1.webp';
+        cover.alt = 'Two no-mat framed dachshund artworks above a cobalt blue sofa';
+      }
     }
     const collectionSection = root.content.querySelector('.collection-grid')?.closest('section');
     if (collectionSection) {
@@ -170,80 +250,141 @@
     }
     const process = root.content.querySelector('.process');
     if (process) {
-      process.classList.add('gc-home-process');
-      process.querySelector('.process-copy p').textContent = 'From photo to framed art in three simple steps.';
-      process.querySelector('.process-copy h2').textContent = 'How it works.';
+      process.querySelector('.process-copy p').textContent = 'Upload your pet, choose your artwork and frame, then see your personalized preview before you buy.';
       const action = process.querySelector('[data-upload]');
-      if (action) { action.removeAttribute('data-upload'); action.setAttribute('data-start-shopping', ''); action.textContent = 'Shop artwork →'; }
+      if (action) { action.removeAttribute('data-upload'); action.setAttribute('data-start-shopping', ''); action.textContent = 'Create your pet portrait →'; }
       const steps = process.querySelectorAll('.process-step');
       if (steps.length === 3) {
         const first = steps[0], second = steps[1];
-        first.parentElement.insertBefore(second, first);
-        second.querySelector('h3').textContent = 'Choose a design';
-        second.querySelector('p').textContent = 'Find an artwork you love.';
+        second.querySelector('h3').textContent = 'Choose your artwork & frame';
+        second.querySelector('p').textContent = 'Pick a design you love, then select your size and frame.';
         first.querySelector('h3').textContent = 'Upload your pet';
-        first.querySelector('p').textContent = 'Add a photo and preview your personalized artwork.';
-        steps[2].querySelector('h3').textContent = 'Make it yours';
-        steps[2].querySelector('p').textContent = 'Choose your size and frame, then place your order.';
+        first.querySelector('p').textContent = 'Start with a clear photo of your pet. You only need to upload once.';
+        steps[2].querySelector('h3').textContent = 'See your framed preview';
+        steps[2].querySelector('p').textContent = 'Create your preview and watch your pet become art. Order only when you love it.';
+        const artworkImage = second.querySelector('.process-image img');
+        artworkImage.src = '/artwork/how-choose-artwork-v1.webp';
+        artworkImage.alt = 'An unframed painted portrait of a black and tan dachshund';
+        first.querySelector('.process-image img').alt = 'The original photo of a black and tan dachshund';
+        const framedImage = steps[2].querySelector('.process-image img');
+        framedImage.src = '/artwork/how-framed-artwork-v1.webp';
+        framedImage.alt = 'The same dachshund portrait in a natural oak frame';
         process.querySelectorAll('.process-number').forEach((number, index) => number.textContent = '0' + (index + 1));
       }
-      process.querySelectorAll('.process-image').forEach(image => image.remove());
-      process.querySelector('.process-copy').insertAdjacentHTML('afterend', '<div class="gc-process-examples" aria-label="Illustrative photo and artwork examples"><figure><img src="' + esc(assets.demo) + '" alt="Example pet photo" loading="lazy"><figcaption>Example pet photo</figcaption></figure><figure>' + stage(products.find(p => p.id === 'character-0'), null, 'oak') + '<figcaption>Example artwork</figcaption></figure><span class="gc-example-note">Illustrative examples</span></div>');
-      const sets = homeGallerySets();
-      if (sets) process.insertAdjacentHTML('afterend', sets);
     }
-    const faq = [
-      ['Do I pay before seeing my artwork?', 'No. Choose a design and request a preview of your pet before placing an order.'],
-      ['Do I need to upload a photo for each design?', 'No. Your saved pet photo can be reused across designs and gallery sets.'],
-      ['What comes with my order?', 'A personalized art print in the size and frame you select. Verified materials and dimensions are listed on the product page.'],
-      ['What if I do not like the preview?', 'You can choose another design or request an available revision before buying. Preview limits apply.'],
-      ['Can I use a photo of my cat?', 'Use a clear, well-lit photo of one pet. Available design templates and photo validation determine whether a preview can be created.'],
-      ['When will my order arrive?', 'Available production and shipping information is shown with the product and in your bag.']
-    ];
-    const quality = '<section class="section gc-home-quality"><div class="gc-quality-image"><img loading="lazy" src="' + esc(assets.hero) + '" alt="Sample framed artwork displayed in a living room"></div><div><h2>Made for your home.</h2><p>Personalized artwork made to order in your choice of print size and frame.</p><div class="gc-quality-benefits"><span><i data-lucide="image" aria-hidden="true"></i>Personalized art print</span><span><i data-lucide="frame" aria-hidden="true"></i>Your choice of frame</span><span><i data-lucide="eye" aria-hidden="true"></i>Preview before ordering</span></div><button class="link" data-start-shopping>Shop artwork →</button></div></section>';
+    const faq = storefrontFaq();
+    const quality = '<section class="section gc-home-quality"><div class="gc-quality-image"><img loading="lazy" src="/artwork/desktop-dog-no-mat-v1.webp" alt="Two no-mat framed dachshund artworks above a cobalt blue sofa"></div><div><h2>Made for your home.</h2><p>Personalized artwork made to order in your choice of print size and frame.</p><div class="gc-quality-benefits"><span><i data-lucide="image" aria-hidden="true"></i>Personalized art print</span><span><i data-lucide="frame" aria-hidden="true"></i>Your choice of frame</span><span><i data-lucide="eye" aria-hidden="true"></i>Preview before ordering</span></div><button class="link" data-start-shopping>Shop artwork →</button></div></section>';
     const questions = '<section class="section gc-home-faq"><h2>Frequently asked questions.</h2>' + faq.map(([q, answer]) => '<details><summary>' + esc(q) + '</summary><p>' + esc(answer) + '</p></details>').join('') + '<div class="gc-home-faq-cta"><h3>Your favorite face, framed.</h3><button class="primary" data-start-shopping>Shop artwork →</button></div></section>';
     const extra = document.createElement('template');
     extra.innerHTML = quality + questions;
     root.content.append(extra.content);
     root.content.querySelectorAll('.gc-home-artwork img, .gc-home-sets img').forEach(img => img.loading = 'lazy');
+    optimizeDisplayImages(root.content);
     return root.innerHTML;
   };
-  const legacyProducts = [...products];
+  const sketchbookStyles = {
+    'sketchbook-0': { name: 'The Ink', description: 'Expressive ink wash' },
+    'sketchbook-1': { name: 'The Study', description: 'Loose charcoal strokes with a clear, recognizable face.' },
+    'sketchbook-2': { name: 'The Rouge', description: 'Playful colorful pencil' },
+  };
+  descriptions.Sketchbook = 'Three distinct drawing techniques, each shaped around your pet.';
+  const oilCategoryIndex = cats.indexOf('Oil');
+  if (oilCategoryIndex !== -1) cats.splice(oilCategoryIndex, 1);
+  cats.push('Lifestyle');
+  descriptions.Lifestyle = 'Painterly pet portraits in sophisticated, quietly humorous scenes.';
+  const hiddenStorefrontDesignIds = new Set(['oil-1', 'oil-3', 'oil-4', 'oil-5', 'character-2', 'character-3', 'character-4', 'character-5']);
+  const storefrontProduct = product => !hiddenStorefrontDesignIds.has(product.id) &&
+    (product.cat !== 'Sketchbook' || Object.hasOwn(sketchbookStyles, product.id));
+  const legacyProducts = products.filter(storefrontProduct).map(product => product.id === 'character-0'
+    ? { ...product, name: 'The Belly', cat: 'Character' } : product.id === 'character-1'
+    ? { ...product, name: 'The Boop', cat: 'Character' } : product.id === 'oil-2'
+    ? { ...product, name: 'The Portrait', cat: 'Character' } : product.id === 'oil-0'
+    ? { ...product, name: 'The Martini', cat: 'Lifestyle' } : sketchbookStyles[product.id]
+    ? { ...product, ...sketchbookStyles[product.id] } : product).concat([
+      { id: 'lifestyle-0', name: 'The Bath', cat: 'Lifestyle', i: 1 },
+    ]);
+  // Make fixed local designs available to direct links before async hydration.
+  products = [...legacyProducts];
   const configuredProducts = new Map();
+  // A true 3:4 paper sample with the supplied strokes preserved, not AI artwork.
+  const studySample = '/artwork/study-pug-example-v2.png';
+  const studyExampleArtworkId = '615e52b7-d529-47b1-af05-8b83cb83d4fb';
 
   function hydrateProducts() {
     configuredProducts.clear();
     for (const template of snapshot.templates || []) {
-      if (!template.designId || legacyProducts.some(product => product.id === template.designId) || configuredProducts.has(template.designId)) continue;
+      if (!template.designId || hiddenStorefrontDesignIds.has(template.designId) || (template.styleName === 'Sketchbook' && !Object.hasOwn(sketchbookStyles, template.designId)) || legacyProducts.some(product => product.id === template.designId) || configuredProducts.has(template.designId)) continue;
       configuredProducts.set(template.designId, { id: template.designId, name: template.name,
         cat: template.styleName, i: configuredProducts.size, template });
     }
     products = [...legacyProducts, ...configuredProducts.values()];
-    if (configuredProducts.has(state.current?.id)) state.current = configuredProducts.get(state.current.id);
+    if (state.current) state.current = products.find(product => product.id === state.current.id) || state.current;
   }
   sample = function (product) {
     const configured = configuredProducts.get(product.id);
-    return configured ? configured.template.sampleUrl || '' : originalSample(product);
+    if (configured) return configured.template.sampleUrl || '';
+    if (product.id === 'sketchbook-0') {
+      const url = templateFor(product.id)?.sampleUrl;
+      // The private generation reference is square; its padded sample had
+      // visible horizontal bands. Use the reviewed 3:4 display-only crop.
+      return !url || url.includes('/ink-wash-reference-v1/') ? '/artwork/ink-example-portrait-v3.png' : url;
+    }
+    if (product.id === 'sketchbook-1') return studySample;
+    if (product.id === 'sketchbook-2') return '/artwork/rouge-example-v1.png';
+    if (product.id === 'character-1') return '/artwork/boop-example-v1.png';
+    if (product.id === 'character-0') return '/artwork/belly-example-v1.png';
+    if (product.id === 'oil-2') return '/artwork/character-portrait-example-v1.png';
+    if (product.id === 'oil-0') return '/artwork/martini-example-v1.png';
+    if (product.id === 'lifestyle-0') return '/artwork/bath-example-v1.png';
+    return originalSample(product);
   };
-  stage = function (product, pet = state.pet, frame = 'oak', tag = '', sizeClass = '') {
+  function storefrontStage(product, pet = state.pet, frame = 'oak', tag = '', sizeClass = '') {
+    // Catalog and related designs are examples, never simulations of the saved photo.
+    if (['home', 'shop', 'create'].includes(state.page) ||
+      (state.page === 'detail' && product.id !== state.current?.id)) pet = null;
       // Unknown supplier finishes are labels, not injectable CSS or fabricated frame samples.
       if (!['oak', 'black', 'white', 'dark', 'metal-white', 'metal-black', 'metal-silver', 'metal-gold'].includes(frame)) frame = 'commerce-neutral';
+    if (state.page === 'detail' && product.id === state.current?.id && creationProgress?.designId === product.id) {
+      return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"><span>${esc(creationProgress.error ? 'Let’s try that again' : creationProgress.message)}</span>${!creationProgress.error ? '<span class="artwork-loading-bar" aria-hidden="true"></span>' : ''}<span class="artwork-loading-note">Choose your size and frame while we prepare your preview.</span></div></div></div></div></div>`;
+    }
     if (state.page === 'detail' && product.id === state.current?.id && pet?.src &&
-      !pet.art?.[product.id] && (!generationAvailable() || currentArtwork(product.id))) {
-      // A saved source photo is a framing visualization, never generated artwork.
-      return `<div class="stage photo-frame-preview ${esc(sizeClass)}"><span class="tag">Your photo · artwork not generated</span><div class="frame ${esc(frame)}"><div class="mat"><img src="${esc(pet.src)}" alt="Your original pet photo in a frame — not generated artwork"></div></div></div>`;
+      !pet.art?.[product.id]) {
+      // Source photos belong only in the upload tile, never in the artwork frame.
+      const artwork = currentArtwork(product.id);
+      const pending = artwork && ['queued', 'running', 'processing'].includes(artwork.generation_status);
+      const message = pending ? 'Creating your artwork…' : !previewFrameSelected(product.id)
+        ? 'Choose your frame to see your pet here' : artwork?.generation_status === 'failed'
+        ? 'Artwork could not be created' : 'Your artwork will appear here';
+      return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"><span>${esc(message)}</span>${pending ? '<span class="artwork-loading-bar" aria-hidden="true"></span><span class="artwork-loading-note">You can choose your size and frame while you wait.</span>' : ''}</div></div></div></div></div>`;
+    }
+    if (pet?.art?.[product.id]) {
+      // Render saved artwork directly: no sample renderer or style simulation.
+      const previewKey = `${product.id}:${pet.artworkIds?.[product.id] || pet.art[product.id]}`;
+      return `<div class="stage gallery-generated ${esc(sizeClass)}">${tag ? `<span class="tag">${esc(tag)}</span>` : ''}<div class="frame ${esc(frame)}"><div class="mat"><div class="generated-artwork-image" data-preview-key="${esc(previewKey)}"><img data-generated-preview src="${esc(pet.art[product.id])}" alt="${esc(product.name)} personalized artwork" loading="eager" decoding="async"><span class="generated-image-status" role="status"><span class="artwork-loading-copy"><span>Loading your sketch…</span><span class="artwork-loading-bar" aria-hidden="true"></span></span></span></div></div></div></div>`;
     }
     const configured = configuredProducts.get(product.id);
-    if (!configured) return originalStage(product, pet, frame, tag, sizeClass);
+    if (!configured) {
+      const markup = originalStage(product, pet, frame, tag, sizeClass);
+      const style = sketchbookStyles[product.id];
+      if (!style || pet?.art?.[product.id]) return markup;
+      const technique = { 'sketchbook-0': 'ink', 'sketchbook-1': 'study', 'sketchbook-2': 'rouge' }[product.id];
+      return markup.replace('class="stage sketchbook', `class="stage gc-sketchbook-${technique} sketchbook`);
+    }
     const src = pet?.art?.[product.id] || sample(configured);
     return `<div class="stage gallery-configured ${esc(sizeClass)}">${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${src ? `<div class="frame ${esc(frame)}"><div class="mat"><img src="${esc(src)}" alt="${esc(configured.name)} framed artwork"></div></div>` : '<div class="gallery-preview-missing" role="img" aria-label="Design sample unavailable">Sample unavailable</div>'}</div>`;
+  }
+  stage = function (...args) {
+    const root = document.createElement('template');
+    root.innerHTML = storefrontStage(...args);
+    // Set srcset while inert, before the browser can request the original.
+    optimizeDisplayImages(root.content);
+    return root.innerHTML;
   };
   card = function (product) {
-    const preview = state.pet?.art?.[product.id];
-    const action = preview ? 'View your artwork' : 'Personalize';
     const prices = (catalog().variants || []).filter(verifiedVariant).map(variant => variant.priceCents);
     const price = prices.length ? 'From ' + cartMoney(Math.min(...prices)) : 'Sample · purchasing pending';
-    return `<article class="product gc-design-card"><button data-product="${esc(product.id)}">${stage(product)}<div class="captionline"><strong>${esc(product.name)}</strong><span class="gc-design-price">${esc(price)}</span></div><div class="gc-design-action">${action} <span aria-hidden="true">→</span></div></button></article>`;
+    const description = sketchbookStyles[product.id]?.description;
+    return `<article class="product gc-design-card"><button data-product="${esc(product.id)}">${stage(product)}<div class="captionline"><strong>${esc(product.name)}</strong><span class="gc-design-price">${esc(price)}</span></div>${description ? `<p class="gc-design-description">${esc(description)}</p>` : ''}</button></article>`;
   };
   shop = function () {
     const configured = [...configuredProducts.values()];
@@ -270,7 +411,7 @@
       }
     }
     if (all) {
-      root.content.querySelector('.bundle-note')?.insertAdjacentHTML('beforebegin', galleryMerchandising());
+      root.content.querySelector('.bundle-note')?.remove();
     } else {
       refineCollection(root.content, state.cat);
     }
@@ -278,6 +419,15 @@
   };
   detail = function () {
     const product = configuredProducts.get(state.current?.id);
+    if (['oil-0', 'lifestyle-0'].includes(state.current?.id)) {
+      const root = document.createElement('template');
+      root.innerHTML = originalDetail();
+      const related = products.filter(item => item.cat === 'Lifestyle' && item.id !== state.current.id);
+      const more = root.content.querySelector('.section-title [data-shop]');
+      more.textContent = 'View collection →';
+      root.content.querySelector('section > .products').innerHTML = related.map(card).join('');
+      return root.innerHTML;
+    }
     if (!product) return originalDetail();
     const root = document.createElement('template');
     const current = state.current;
@@ -323,9 +473,12 @@
   let themeFilter = '';
   let selectedArtworkIds = {};
   let selectedPhotoIds = {};
+  let designPhotoIds = {};
+  let photoSelectionCleared = false;
   const setArtworkIds = new Set();
   const regenerationRequests = new Map();
   const imageRefreshes = new Map();
+  const coverImageRetries = new Map();
   let imageRefreshBusy = false;
   let canonicalCart;
   let cartWrites = Promise.resolve();
@@ -349,13 +502,24 @@
   let orderView = null;
   const catalog = () => window.goodcompanyCatalog || {};
   const centsValid = value => Number.isSafeInteger(value) && value >= 0;
+  const cartMoney = cents => new Intl.NumberFormat('en-US', { style: 'currency', currency: canonicalCart?.currency || 'usd' }).format(cents / 100);
   const sizeLabel = variant => typeof variant.size === 'string' ? variant.size : Object.values(catalog().sizes || {}).find(size => size.key === variant.sizeKey)?.label;
   const variantFor = (size = state.size, frame = state.frame) => catalog().variants?.find(variant => sizeLabel(variant) === size && variant.frame === frame);
   const sandboxMode = () => snapshot.sandbox?.enabled === true;
+  const digitalSelections = new Map();
+  const digitalPrice = () => canonicalCart?.digitalAddonPriceCents ?? catalog().settings?.digitalAddonPriceCents ?? (sandboxMode() ? 1500 : null);
   const verifiedVariant = variant => centsValid(variant?.priceCents) &&
     (sandboxMode() || (variant?.purchasingVerified === true && variant.available === true));
   const frameLabel = frame => catalog().frameLabels?.[frame] || frameLabels[frame] || frame;
-  const configuredSizes = () => [...new Set((catalog().variants || []).map(sizeLabel).filter(size => typeof size === 'string'))];
+  const sizeOrder = ['9 × 12', '12 × 16', '18 × 24'];
+  const sortSizes = sizes => [...new Set(sizes)].sort((a, b) => {
+    const ai = sizeOrder.indexOf(a), bi = sizeOrder.indexOf(b);
+    if (ai === -1 && bi === -1) return String(a).localeCompare(String(b));
+    if (ai === -1) return 1;
+    if (bi === -1) return -1;
+    return ai - bi;
+  });
+  const configuredSizes = () => sortSizes((catalog().variants || []).map(sizeLabel).filter(size => typeof size === 'string'));
   const configuredFrames = () => [...new Set((catalog().variants || []).map(variant => variant.frame).filter(frame => typeof frame === 'string'))];
   const frameTier = () => variantFor()?.frameTier || catalog().frameOptions?.[state.frame]?.tier;
   function approvedBundle(quantity = setQuantity) {
@@ -365,6 +529,53 @@
   }
   const cartChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('goodcompany-cart') : null;
   let modalContext;
+  let creationProgress = null;
+  const previewRequests = new Set();
+  const previewFrames = new Map();
+  const previewFrameKey = designId => `${currentPhoto()?.id || ''}:${designId}`;
+  const previewFrameSelected = designId => previewFrames.has(previewFrameKey(designId));
+  async function requestSelectedPreview(designId) {
+    const photo = currentPhoto();
+    const artwork = currentArtwork(designId, photo?.id);
+    if (!ready || ownershipPending || !photo ||
+      (state.page === 'detail' && !previewFrameSelected(designId)) || !generationAvailable() || !approvedDesign(designId) ||
+      !['valid', 'queued', 'validating', 'processing'].includes(photo.validation_status) ||
+      (artwork && artwork.generation_status !== 'canceled')) return;
+    const key = `${photo.id}:${designId}`;
+    if (previewRequests.has(key)) return;
+    previewRequests.add(key);
+    const progress = { designId, message: 'Creating your artwork…' };
+    creationProgress = progress;
+    render();
+    try {
+      await api('/generate', { photoId: photo.id, designId });
+      await refresh();
+    } finally {
+      previewRequests.delete(key);
+      if (creationProgress === progress) creationProgress = null;
+      render();
+    }
+  }
+  let creationFilter = 'All';
+  function creationView() {
+    const styles = [...new Set(products.map(product => product.cat))];
+    const list = homeArtworkOrder().filter(product => creationFilter === 'All' || product.cat === creationFilter);
+    const price = homeStartingPrice();
+    return `<section class="section gc-create-page" aria-labelledby="create-title"><div class="crumb"><button class="link" data-home>Home</button> / Choose artwork</div><p class="gc-eyebrow">1. UPLOAD YOUR PET &nbsp; / &nbsp; 2. CHOOSE ARTWORK &amp; FRAME &nbsp; / &nbsp; 3. SEE YOUR PREVIEW</p><h1 id="create-title" tabindex="-1">Choose your artwork.</h1><p class="gc-create-intro">${state.pet ? 'Your photo is saved. Choose a design, then select your frame to create your preview.' : 'Upload your pet first, then choose a design and frame.'}</p><button type="button" class="link" data-upload>${state.pet ? 'Change pet photo' : 'Upload your pet'}</button><div class="gc-home-filters" role="group" aria-label="Filter artwork by collection">${['All', ...styles].map(style => `<button type="button" data-create-filter="${esc(style)}" aria-pressed="${creationFilter === style}">${esc(style === 'All' ? 'All artwork' : style)}</button>`).join('')}</div><div class="gc-home-artwork-grid">${list.map(product => `<article class="gc-home-artwork-card"><button type="button" class="gc-home-artwork-link" data-create-preview="${esc(product.id)}" aria-label="Choose ${esc(product.name)}">${stage(product, null, 'oak')}<div class="gc-home-card-meta"><strong>${esc(product.name)}</strong>${price.text ? `<span class="gc-home-card-price">${esc(price.text)}</span>` : ''}</div><div class="gc-home-card-style">${esc(product.cat)}</div></button><button type="button" class="outline gc-home-personalize" data-create-preview="${esc(product.id)}">Choose artwork &amp; frame →</button></article>`).join('')}</div><p class="small gc-create-reassurance">Free preview. No purchase necessary. Your photo stays private.</p></section>`;
+  }
+  function navigateCreation(page, product = null) {
+    const url = new URL(location.href);
+    url.searchParams.delete('collection');
+    url.searchParams.delete('product');
+    url.searchParams.delete('create');
+    if (page === 'create') url.searchParams.set('create', 'artwork');
+    if (product) url.searchParams.set('product', product.id);
+    if (url.href !== location.href) history.pushState(null, '', url);
+    state.page = page;
+    if (product) { state.current = product; state.cat = product.cat; }
+    render(); window.scrollTo(0, 0);
+    document.querySelector(page === 'create' ? '#create-title' : '.detail-info h1')?.focus({ preventScroll: true });
+  }
   let heicLibrary;
   let bootstrap;
   let lastRefreshed = 0;
@@ -395,8 +606,21 @@
     const selected = snapshot.artworks.find(artwork => artwork.id === selectedArtworkIds[state.current?.id] && artwork.pet_id === petId);
     return snapshot.photos.find(photo => photo.id === selectedPhotoIds[petId] && photo.pet_id === petId) || snapshot.photos.find(photo => photo.id === selected?.pet_photo_id && photo.pet_id === petId) || snapshot.photos.findLast(photo => photo.pet_id === petId);
   }
+  const matchesCurrentDesign = artwork => artwork.design_id === 'oil-0'
+    ? ['lifestyle-martini-v1', 'lifestyle-martini-v1-final'].includes(artwork.prompt_version)
+    : artwork.design_id === 'lifestyle-0'
+    ? ['lifestyle-bath-v1', 'lifestyle-bath-v1-final'].includes(artwork.prompt_version)
+    : artwork.design_id === 'character-0'
+    ? ['character-belly-v1', 'character-belly-v1-final'].includes(artwork.prompt_version)
+    : artwork.design_id === 'oil-2'
+    ? ['character-portrait-v1', 'character-portrait-v1-final'].includes(artwork.prompt_version)
+    : artwork.design_id === 'character-1'
+    ? ['character-boop-v1', 'character-boop-v1-final'].includes(artwork.prompt_version)
+    : artwork.design_id === 'sketchbook-0'
+    ? ['ink-wash-v1', 'ink-wash-v1-final'].includes(artwork.prompt_version)
+    : artwork.design_id !== 'sketchbook-2' || ['rouge-three-studies-v1', 'rouge-three-studies-v1-final'].includes(artwork.prompt_version);
   function currentArtwork(designId, photoId = currentPhoto()?.id) {
-    const versions = snapshot.artworks.filter(artwork => artwork.pet_photo_id === photoId && artwork.design_id === designId);
+    const versions = snapshot.artworks.filter(artwork => artwork.pet_photo_id === photoId && artwork.design_id === designId && matchesCurrentDesign(artwork));
     const selected = versions.find(artwork => artwork.id === selectedArtworkIds[designId]);
     if (selected) return selected;
     // A queued regeneration must never displace a purchasable original.
@@ -417,6 +641,8 @@
     if (!artwork || !snapshot.photos.some(photo => photo.id === artwork.pet_photo_id && photo.pet_id === artwork.pet_id)) return;
     selectedArtworkIds[artwork.design_id] = artwork.id;
     selectedPhotoIds[artwork.pet_id] = artwork.pet_photo_id;
+    designPhotoIds[artwork.design_id] = artwork.pet_photo_id;
+    photoSelectionCleared = false;
     state.pet = petView(artwork.pet_id, artwork.pet_photo_id);
   }
   const templateFor = designId => snapshot.templates?.find(template => template.designId === designId);
@@ -454,7 +680,28 @@
     });
   }
   function rememberView() {
+    try { localStorage.setItem('goodcompany-design-photos', JSON.stringify(designPhotoIds)); } catch {}
+    try { localStorage.setItem('goodcompany-photo-selection-cleared', String(photoSelectionCleared)); } catch {}
+    // Cached previews may complete before a delegated load handler observes them.
+    document.querySelectorAll('img[data-generated-preview]').forEach(image => {
+      if (image.complete && image.naturalWidth > 0) image.closest('.generated-artwork-image')?.classList.add('is-loaded');
+      else image.decode().then(() => image.closest('.generated-artwork-image')?.classList.add('is-loaded')).catch(() => {});
+    });
     try { localStorage.setItem(viewKey, JSON.stringify({ page: state.page, cat: state.cat, designId: state.current?.id, size: state.size, frame: state.frame, selectedArtworkIds, selectedPhotoIds, styleFilter, themeFilter, curatedCategory: state.page === 'set' ? curatedCategory : '', curatedIds: state.page === 'set' ? curatedIds : [], curatedQuantity: state.page === 'set' ? setQuantity : 3, pdpAnchor: state.page === 'set' ? pdpAnchor : '', pdpFormat: state.page === 'set' ? pdpFormat : '' })); } catch {}
+    try {
+      const url = new URL(window.location.href);
+      if (state.page === 'create') url.searchParams.set('create', 'artwork');
+      else url.searchParams.delete('create');
+      if (state.page === 'detail' && state.current) {
+        url.searchParams.set('product', state.current.id);
+        url.searchParams.delete('collection');
+      } else {
+        url.searchParams.delete('product');
+        if (state.page === 'shop' && cats.includes(state.cat)) url.searchParams.set('collection', state.cat);
+        else url.searchParams.delete('collection');
+      }
+      if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+    } catch {}
   }
   function track(event) {
     if (event === 'bundle_builder_opened') event = 'gallery_builder_opened';
@@ -610,6 +857,7 @@
     return serializeCart(() => runOperation(operation));
   }
   function discardOwner() {
+    creationProgress = null;
     snapshot = { pets: [], photos: [], artworks: [], cart: [] };
     state.pet = null; state.cart = []; state.page = 'home'; state.current = null;
     favoriteOnly = false; checkoutIdentity = null; canonicalCart = undefined;
@@ -673,7 +921,7 @@
     if (artwork?.generation_status === 'ready') return `<button class="outline" data-product="${esc(designId)}">Choose frame &amp; size</button>`;
     if (!approvedDesign(designId)) return '<span class="small">Personalization unavailable for this design</span>';
     if (!generationAvailable()) return '<span class="small">Artwork generation is not available yet</span>';
-    if (!photo) return `<button class="outline" data-product="${esc(designId)}">Personalize this design</button>`;
+    if (!photo) return `<button class="outline" data-create-preview="${esc(designId)}">Preview with your pet</button>`;
     if (['invalid','failed'].includes(photo.validation_status)) return '<button class="link" data-upload>Try another photo</button>';
     if (artwork?.generation_status === 'failed') return artwork.retry_safe && artwork.attempts < (snapshot.personalization?.maxAttempts ?? 2)
       ? `<button class="outline" data-retry-art="${artwork.id}">Retry preview</button>` : '<span class="small">Preview needs review</span>';
@@ -681,6 +929,7 @@
     return `<button class="outline" data-preview-design="${esc(designId)}" ${photo.validation_status !== 'valid' ? 'disabled' : ''}>Preview with your pet</button>`;
   }
   function favoriteButton(artwork) {
+    if (!ARTWORK_MANAGEMENT_ENABLED) return '';
     return `<button class="gallery-favorite" data-favorite="${artwork.id}" aria-label="${artwork.favorite ? 'Remove favorite' : 'Save favorite'}" aria-pressed="${Boolean(artwork.favorite)}" title="${artwork.favorite ? 'Remove favorite' : 'Save favorite'}"><i data-lucide="heart" aria-hidden="true"></i></button>`;
   }
   function controls() {
@@ -702,7 +951,7 @@
     const bundle = approvedBundle();
     const savings = bundle ? Math.max(0, setQuantity * variantFor().priceCents - bundle.priceCents) : 0;
     const blocked = !bundle || selected.length !== setQuantity || addBusy || !canonicalCart || ownershipPending || pendingOperations.some(operation => operation.uncertain);
-    return `<section class="commerce-builder" aria-labelledby="setBuilderTitle"><h2 id="setBuilderTitle">${curatedCategory ? esc(curatedCategory) + " Gallery" : "Better together"}</h2><p class="small">Every piece uses the same size and frame. Choose two or three ready artworks; browsing never creates new previews.</p>${examples.length ? `<figure class="gc-builder-room">${galleryRoom(examples, state.frame)}<figcaption class="small">Example gallery · your personalized pieces appear below.</figcaption></figure>` : ""}<div class="gallery-set-bar"><label>Set<select id="setQuantity"><option value="2" ${setQuantity === 2 ? 'selected' : ''}>Duo · 2 pieces</option><option value="3" ${setQuantity === 3 ? 'selected' : ''}>Gallery · 3 pieces</option></select></label><label>Size<select id="setSize">${configuredSizes().map(size => `<option ${size === state.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select id="setFrame">${configuredFrames().map(frame => `<option value="${esc(frame)}" ${frame === state.frame ? 'selected' : ''}>${esc(frameLabel(frame))}</option>`).join('')}</select></label><label class="gallery-set-choice"><input id="allSetPets" type="checkbox" ${allSetPets ? 'checked' : ''}> Show all my pets</label><span role="status">${selected.length} pieces selected · ${setQuantity} needed</span></div><div class="commerce-wall" data-set-wall>${selected.map(artwork => {
+    return `<section class="commerce-builder" aria-labelledby="setBuilderTitle"><h2 id="setBuilderTitle">${curatedCategory ? esc(curatedCategory) + " Gallery" : "Better together"}</h2><p class="small">Every piece uses the same size and frame. Choose two or three ready artworks; browsing never creates new previews.</p>${examples.length ? `<figure class="gc-builder-room">${galleryRoom(examples, state.frame)}<figcaption class="small">Example gallery · your personalized pieces appear below.</figcaption></figure>` : ""}<div class="gallery-set-bar"><label>Set<select id="setQuantity"><option value="2" ${setQuantity === 2 ? 'selected' : ''}>Duo · 2 pieces</option><option value="3" ${setQuantity === 3 ? 'selected' : ''}>Gallery · 3 pieces</option></select></label><label>Size<select id="setSize">${sortSizes(variants.map(sizeLabel).filter(size => typeof size === 'string')).map(size => `<option ${size === state.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select id="setFrame">${configuredFrames().map(frame => `<option value="${esc(frame)}" ${frame === state.frame ? 'selected' : ''}>${esc(frameLabel(frame))}</option>`).join('')}</select></label><label class="gallery-set-choice"><input id="allSetPets" type="checkbox" ${allSetPets ? 'checked' : ''}> Show all my pets</label><span role="status">${selected.length} pieces selected · ${setQuantity} needed</span></div><div class="commerce-wall" data-set-wall>${selected.map(artwork => {
       const product = products.find(product => product.id === artwork.design_id);
       const pet = snapshot.pets.find(pet => pet.id === artwork.pet_id);
       return `<figure>${artworkStage(product, artwork, state.frame)}<figcaption>${esc(product.name)} · ${esc(pet?.name || 'Your pet')} · ${esc(versionLabel(artwork))}<button class="link" data-unset-artwork="${esc(artwork.id)}" aria-label="Remove ${esc(product.name)} from set">Remove</button></figcaption></figure>`;
@@ -728,7 +977,7 @@
     return approved.length ? approved : formatPreviewMode() ? (catalog().variants || []) : [];
   }
   function setOptionControls(variants) {
-    const sizes = [...new Set(variants.map(sizeLabel).filter(size => typeof size === 'string'))];
+    const sizes = sortSizes(variants.map(sizeLabel).filter(size => typeof size === 'string'));
     if (!sizes.length) return '';
     const groupsFor = size => {
       const availableFrames = new Set(variants.filter(variant => sizeLabel(variant) === size).map(variant => variant.frame));
@@ -757,9 +1006,9 @@
     artworks.filter(curatedReady).forEach(artwork => setArtworkIds.add(artwork.id));
     const label = setQuantity === 2 ? 'Duo' : 'Gallery';
     const retry = artworks.map((artwork, i) => allowed && artwork?.generation_status === 'failed' ?
-      `<div class="gc-set-error"><p>${esc(items[i].name)}: ${esc(artwork.error_message || 'Preview could not be created.')}</p>${generationButton(items[i].id)}</div>` : '').join('');
-    const controls = `<div class="gc-set-config"><label>Print size<select id="setSize">${[...new Set(variants.map(sizeLabel))].map(size => `<option ${size === state.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select id="setFrame">${[...new Set(variants.filter(variant => sizeLabel(variant) === state.size).map(variant => variant.frame))].map(frame => `<option value="${esc(frame)}" ${frame === state.frame ? 'selected' : ''}>${esc(frameLabel(frame))}</option>`).join('')}</select></label></div>`;
-    const markup = `<section class="section gc-set-pdp"><div class="crumb"><button class="link" data-home>Home</button> / <button class="link" data-gallery-sets>Gallery sets</button> / ${esc(curatedCategory)} ${label}</div><div class="gc-set-pdp-grid"><div><figure class="gc-set-visual">${galleryRoom(items, state.frame, allReady ? state.pet : null)}<figcaption>${allReady ? 'Your personalized gallery · room visualization' : 'Example gallery arrangement'}</figcaption></figure><h2>Included in your set</h2><div class="gc-set-art gc-included">${items.map((product,i) => `<figure>${curatedReady(artworks[i]) ? artworkStage(product, artworks[i], state.frame) : stage(product, null, state.frame)}<figcaption><strong>${esc(product.name)}</strong><span>${curatedReady(artworks[i]) ? 'Your artwork' : artworks[i] ? esc(artworkStatus(product.id)) : 'Design example'}</span></figcaption></figure>`).join('')}</div></div><div class="gc-set-purchase"><p class="gc-eyebrow">PERSONALIZED GALLERY COLLECTION</p><h1 id="setBuilderTitle">The ${esc(curatedCategory)} ${label}</h1><p>${setQuantity === 2 ? 'Two' : 'Three'} complementary artworks. One favorite face.</p><div class="gc-set-total">${bundle ? `<strong>${cartMoney(bundle.priceCents)}</strong>${savings ? `<del>${cartMoney(setQuantity * variantFor().priceCents)}</del><span>Save ${cartMoney(savings)}</span>` : ''}` : 'Set pricing not yet available'}</div><p class="small">${setQuantity} separately framed prints · ${esc(state.size)} inches each</p>${variants.length ? controls : ''}${!bundle ? '<p class="small" role="status">This set is not yet available for purchase.</p>' : ''}<hr><h2>${allReady ? 'Your gallery is ready' : 'Make it yours'}</h2>${photo ? `<div class="mini-pet"><img src="${esc(photo.thumbnailUrl || '')}" alt="Your saved pet photo"><div><strong>${esc(state.pet?.name || 'Your pet')}</strong><div class="small">One photo for the entire set</div></div><button class="link" data-upload>Change</button></div>` : '<p>Upload one photo of your pet. We’ll personalize the entire set.</p>'}${photoNotice()}${!allReady ? `<p class="gallery-status" role="status">${count} of ${setQuantity} previews ready${pending ? ' · Creating your artwork…' : ''}</p>` : ''}${curatedError ? `<p class="error" role="alert">${esc(curatedError)}</p>` : ''}${retry}${allReady ? `<button class="primary full" data-add-set ${!bundle || addBusy || !canonicalCart || ownershipPending || pendingOperations.some(operation => operation.uncertain) ? 'disabled' : ''}>Add set to bag${bundle ? ' — ' + cartMoney(bundle.priceCents) : ''}</button>` : !photo ? `<button class="primary full" data-upload ${!allowed || !variants.length ? 'disabled' : ''}>Upload photo &amp; preview set →</button>` : `<button class="primary full" data-preview-set ${!allowed || !variants.length || !photoUsable || !missing || curatedBusy ? 'disabled' : ''}>${curatedBusy || (pending && !missing) ? 'Creating your gallery…' : 'Preview my gallery set →'}</button>`}<p class="small">Free preview. No purchase necessary.</p>${!allowed ? '<p class="small">Personalization for this set is not available yet.</p>' : ''}<button class="link" data-shop="${esc(curatedCategory)}">Prefer one print? Shop individual designs →</button><div class="product-details">${productSpecifications(variantFor())}</div></div></div></section>`;
+      `<div class="gc-set-error"><p>${esc(items[i].name)}: ${esc(artwork.error_message || 'Preview could not be created.')}</p>${generationButton(items[i].id)}` : '').join('');
+    const controls = setOptionControls(variants);
+    const markup = `<section class="section gc-set-pdp"><div class="crumb"><button class="link" data-home>Home</button> / <button class="link" data-gallery-sets>Gallery sets</button> / ${esc(curatedCategory)} ${label}</div><div class="gc-set-pdp-grid"><div><figure class="gc-set-visual">${galleryRoom(items, state.frame, allReady ? state.pet : null)}<figcaption>${allReady ? 'Your personalized gallery · room visualization' : 'Example gallery arrangement'}</figcaption></figure><h2>Included in your set</h2><div class="gc-set-art gc-included">${items.map((product,i) => `<figure>${curatedReady(artworks[i]) ? artworkStage(product, artworks[i], state.frame) : stage(product, null, state.frame)}<figcaption><strong>${esc(product.name)}</strong><span>${curatedReady(artworks[i]) ? 'Your artwork' : artworks[i] ? esc(artworkStatus(product.id)) : 'Design example'}</span></figcaption></figure>`).join('')}</div></div><div class="gc-set-purchase"><p class="gc-eyebrow">PERSONALIZED GALLERY COLLECTION</p><h1 id="setBuilderTitle">The ${esc(curatedCategory)} ${label}</h1><p>${setQuantity === 2 ? 'Two' : 'Three'} complementary artworks. One favorite face.</p><div class="gc-set-total">${bundle ? `<strong>${cartMoney(bundle.priceCents)}</strong>${savings ? `<del>${cartMoney(setQuantity * variantFor().priceCents)}</del><span>Save ${cartMoney(savings)}</span>` : ''}` : 'Set pricing not yet available'}</div><p class="small>${setQuantity} separately framed prints · ${esc(state.size)} inches each</p>${variants.length ? controls : ''}${!bundle ? '<p class="small" role="status">This set is not yet available for purchase.</p>' : ''}<hr><h2>${allReady ? 'Your gallery is ready' : 'Make it yours'}</h2>${photo ? `<div class="mini-pet"><img src="${esc(photo.thumbnailUrl || '')}" alt="Your saved pet photo"><div><strong>${esc(state.pet?.name || 'Your pet')}</strong><div class="small">One photo for the entire set</div></div><button class="link" data-upload>Change</button></div>` : '<p>Upload one photo of your pet. We’ll personalize the entire set.</p>'}${photoNotice()}${!allReady ? `<p class="gallery-status" role="status">${count} of ${setQuantity} previews ready${pending ? ' · Creating your artwork…' : ''}</p>` : ''}${curatedError ? `<p class="error" role="alert">${esc(curatedError)}</p>` : ''}${retry}${allReady ? `<button class="primary full" data-add-set ${!bundle || addBusy || !canonicalCart || ownershipPending || pendingOperations.some(operation => operation.uncertain) ? 'disabled' : ''}>Add set to bag${bundle ? ' — ' + cartMoney(bundle.priceCents) : ''}</button>` : !photo ? `<button class="primary full" data-upload ${!allowed || !variants.length ? 'disabled' : ''}>Upload photo &amp; preview set →</button>` : `<button class="primary full" data-preview-set ${!allowed || !variants.length || !photoUsable || !missing || curatedBusy ? 'disabled' : ''}>${curatedBusy || (pending && !missing) ? 'Creating your gallery…' : 'Preview my gallery set →'}</button>`}<p class="small">Free preview. No purchase necessary.</p>${!allowed ? '<p class="small">Personalization for this set is not available yet.</p>' : ''}<button class="link" data-shop="${esc(curatedCategory)}">Prefer one print? Shop individual designs →</button><div class="product-details">${productSpecifications(variantFor())}</div></div></div></section>`;
     return inlineSetView(markup, items, artworks, allReady, variants);
   }
   function inlineSetView(markup, items, artworks, allReady, variants) {
@@ -779,7 +1028,7 @@
     info.classList.add('detail-info','gc-inline-set-info');
     section.querySelector('.crumb').innerHTML = `<button class="link" data-home>Home</button> / <button class="link" data-shop="${esc(anchor.cat)}">${esc(anchor.cat)}</button> / ${esc(isAnchoredProduct ? anchor.name : `${curatedCategory} ${label}`)}`;
     info.querySelector('h1').textContent = isAnchoredProduct ? anchor.name : `The ${curatedCategory} ${label}`;
-    info.querySelector('.gc-eyebrow').textContent = 'THE ' + anchor.cat.toUpperCase() + ' COLLECTION';
+    info.querySelector('.gc-eyebrow').textContent = 'THE ' + anchor.cat.toUpperCase();
     const description = info.querySelector('h1 + p');
     if (isAnchoredProduct) description.textContent = descriptions[anchor.cat] + ' Created from your pet’s photo.';
     const price = info.querySelector('.gc-set-total');
@@ -841,22 +1090,33 @@
     }
   }
   function productSpecifications(variant) {
-    const specs = variant?.productSpecifications;
-    if (sandboxMode()) return '<p class="gallery-status">Sandbox photo preview only. Supplier approvals and print fulfillment are not enabled.</p>';
-    if (!verifiedVariant(variant) || !specs || typeof specs !== 'object') return '<p class="gallery-status" role="status">Product specifications are awaiting supplier verification. Please check back for materials, dimensions and delivery details.</p>';
-    const fields = { paperType: 'Paper', printWidthInches: 'Print width (inches)', printHeightInches: 'Print height (inches)', frameMaterial: 'Frame material', frameFinish: 'Frame finish', physicalMatIncluded: 'Physical mat included', frameOuterWidthInches: 'Outer frame width (inches)', frameOuterHeightInches: 'Outer frame height (inches)', printingMethod: 'Printing method', glazingMaterial: 'Glazing', hangingHardware: 'Hanging hardware', productionEstimate: 'Production estimate', shippingInformation: 'Shipping', returnInformation: 'Returns' };
-    return `<details open><summary>Product specifications</summary><dl class="spec-list">${Object.entries(fields).map(([key, label]) => {
-      const value = specs[key];
-      const text = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : typeof value === 'string' && value.trim() ? value : typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 'Not yet provided';
-      return `<div><dt>${esc(label)}</dt><dd>${esc(text)}</dd></div>`;
-    }).join('')}</dl></details>`;
+    const specs = variant?.supplierMappingVerified === true && variant.productSpecifications && typeof variant.productSpecifications === 'object' ? variant.productSpecifications : {};
+    const text = value => typeof value === 'string' && value.trim() ? value.trim() : '';
+    const dimension = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? `${value} inches` : '';
+    const row = (label, value) => `<div><dt>${esc(label)}</dt><dd>${esc(value || 'Awaiting supplier verification')}</dd></div>`;
+    const frame = [text(specs.frameMaterial), text(specs.frameFinish)].filter(Boolean).join(' · ');
+    const outer = dimension(specs.frameOuterWidthInches) && dimension(specs.frameOuterHeightInches)
+      ? `${specs.frameOuterWidthInches} × ${specs.frameOuterHeightInches} inches` : '';
+    const mat = specs.physicalMatIncluded === true ? row('Mat', text(specs.matSpecifications) || 'Included; details awaiting supplier verification') : '';
+    const readyToHang = specs.framedReadyToHang === true && text(specs.hangingHardware);
+    const hanging = readyToHang
+      ? `Your artwork arrives fully framed and ready to hang, with ${esc(text(specs.hangingHardware))}.${specs.wallFixingsIncluded === false ? ' Wall fixings are not included.' : ''}`
+      : 'Hanging hardware details are awaiting supplier verification.';
+    return `<details data-product-section="materials"><summary>Materials &amp; quality</summary><dl class="spec-list">${row('Paper', text(specs.paperType))}${row('Printing', text(specs.printingMethod))}${row('Frame', frame)}${row('Protection', text(specs.glazingMaterial))}${mat}</dl></details>
+      <details data-product-section="dimensions"><summary>Dimensions</summary><dl class="spec-list">${row('Print size', state.size ? `${state.size} inches` : '')}${outer ? row('Framed size', outer) : ''}${row('Frame width', dimension(specs.frameWidthInches))}${row('Frame depth', dimension(specs.frameDepthInches))}</dl><p>Listed print sizes exclude the frame. Overall framed dimensions are slightly larger.</p></details>
+      <details data-product-section="care"><summary>Hanging &amp; care</summary><p>${hanging}</p><p>To keep your artwork looking its best, avoid direct sunlight and clean gently with a soft microfiber cloth.</p></details>
+      <details data-product-section="shipping"><summary>Shipping &amp; returns</summary><p>${esc(shippingDeliveryCopy)}</p><p>${esc(shippingPolicyCopy())} We currently only ship within the contiguous United States.</p><p>${esc(shippingReturnsCopy)}</p></details>`;
   }
   function enhanceDetail() {
     const info = $('.detail-info');
     if (!info) return;
+    info.querySelector('h1')?.setAttribute('tabindex', '-1');
     const variant = variantFor();
     const verified = verifiedVariant(variant);
-    info.querySelector('.price').textContent = verified ? cartMoney(variant.priceCents) : '';
+    // Display catalog pricing independently of the checks that enable purchasing.
+    const hasPrice = centsValid(variant?.priceCents);
+    const prices = (catalog().variants || []).filter(item => centsValid(item.priceCents)).map(item => item.priceCents);
+    info.querySelector('.price').textContent = hasPrice ? cartMoney(variant.priceCents) : prices.length ? 'From ' + cartMoney(Math.min(...prices)) : '';
     info.querySelector('.choices').innerHTML = configuredSizes().map(size => `<button data-size="${esc(size)}" class="${size === state.size ? 'selected' : ''}" aria-pressed="${size === state.size}">${esc(size)}</button>`).join('');
     const availableFrames = new Set(configuredFrames());
     const groups = frameGroups.map(group => ({ ...group, items: group.items.filter(([frame]) => availableFrames.has(frame)) }));
@@ -865,10 +1125,14 @@
     if (other.length) groups.push({ name: 'Other finishes', items: other });
     info.querySelector('.frame-picker').innerHTML = `<div class="frame-picker-title"><span class="label">Frame</span><span class="frame-selected">${esc(frameLabel(state.frame))}</span></div>${groups.filter(group => group.items.length).map(group => `<div class="finish-group"><div class="finish-heading">${esc(group.name)}</div><div class="finish-grid">${group.items.map(([frame, name]) => `<button type="button" class="finish-option ${frame === state.frame ? 'selected' : ''}" data-frame="${esc(frame)}" aria-label="${esc(frameLabel(frame))}" aria-pressed="${frame === state.frame}"><span class="finish-photo">${grouped.has(frame) && frameImages[frame] ? `<img src="${esc(frameImages[frame])}" alt="">` : '<span class="finish-unavailable">Sample unavailable</span>'}${frame === state.frame ? '<span class="finish-check" aria-hidden="true">✓</span>' : ''}</span><span class="finish-name">${esc(name)}</span></button>`).join('')}</div></div>`).join('')}`;
     info.querySelectorAll('.quality-strip, .delivery-note, .product-spec-line').forEach(element => element.remove());
-    info.querySelector('.size-note').textContent = 'The preview is a visualization, not a physical specification. Verified print and outer frame dimensions are listed below.';
-    info.querySelector('.product-details').innerHTML = productSpecifications(variant);
-    const specifications = info.querySelector('.product-details details');
-    if (specifications) specifications.open = false;
+    info.querySelector('.size-note')?.remove();
+    const uploadButton = info.querySelector('[data-upload]');
+    if (uploadButton) {
+      uploadButton.className = 'gc-product-upload';
+      uploadButton.innerHTML = uploadTile('See your pet across all ' + setQuantity + ' designs');
+    }
+    const details = info.querySelector('.product-details');
+    if (details) { details.innerHTML = productSpecifications(variant); details.dataset.product = state.current.id; }
     let addButton = info.querySelector('#add');
     if (!addButton) {
       addButton = document.createElement('button');
@@ -876,19 +1140,18 @@
       info.querySelector('.mini-pet, [data-upload]')?.insertAdjacentElement('afterend', addButton);
     }
     const artwork = currentArtwork(state.current.id);
-    const artworkReady = sandboxMode() ? Boolean(currentPhoto()?.thumbnailUrl) : artwork?.generation_status === 'ready' && Boolean(artwork.previewUrl);
+    const artworkReady = sandboxMode() && !snapshot.sandbox?.arteloTestOrders ? Boolean(currentPhoto()?.thumbnailUrl) : artwork?.generation_status === 'ready' && Boolean(artwork.previewUrl);
     if (addButton) {
-      addButton.disabled = !artworkReady || !verified || addBusy || !canonicalCart || Boolean(ownershipPending) || pendingOperations.some(operation => operation.uncertain);
-      addButton.textContent = verified ? `Add to bag${sandboxMode() ? ' (test)' : ''} — ${cartMoney(variant.priceCents)}` : 'Add to bag';
-      addButton.setAttribute('aria-describedby', 'purchaseStatus');
-      addButton.insertAdjacentHTML('afterend', `<p id="purchaseStatus" class="small" role="status">${sandboxMode() ? `${artworkReady ? '' : 'Upload and save a photo to enable this test button. '}Stripe sandbox test only. Simulated money; your photo will not be printed or shipped.` : !artworkReady ? (state.pet ? 'Your photo is saved. Add to bag becomes available when your artwork is ready.' : 'Upload your pet and preview your artwork before adding it to your bag.') : !verified ? 'This size and frame are awaiting supplier verification before purchasing.' : 'Your selected artwork is ready to order.'}</p>`);
+      addButton.disabled = creationProgress?.designId === state.current.id || !artworkReady || !verified || addBusy || !canonicalCart || Boolean(ownershipPending) || pendingOperations.some(operation => operation.uncertain);
+      addButton.textContent = hasPrice ? `Add to bag${sandboxMode() ? ' (test)' : ''} — ${cartMoney(variant.priceCents)}` : 'Add to bag';
+      addButton.removeAttribute('aria-describedby');
     }
     // Keep the upload/preview action above product configuration. A customer can
     // still inspect size and frame options before uploading, without being forced
     // to configure anything first.
     const description = info.querySelector(':scope > p');
     const miniPet = info.querySelector('.mini-pet');
-    const uploadButton = info.querySelector(':scope > [data-upload]');
+    const uploadButton2 = info.querySelector(':scope > [data-upload]');
     const previewButton = info.querySelector(':scope > [data-preview-design], :scope > [data-retry-art]');
     if (description) {
       const personalization = document.createElement('div');
@@ -896,37 +1159,77 @@
       personalization.innerHTML = `<p class="gc-eyebrow">${artworkReady ? 'YOUR ARTWORK' : 'STEP 1 OF 2'}</p><h2>${artworkReady ? 'Your portrait is ready' : 'Make it yours'}</h2>`;
       description.after(personalization);
       if (miniPet) personalization.append(miniPet);
-      if (uploadButton) personalization.append(uploadButton);
+      if (uploadButton2) personalization.append(uploadButton2);
       if (previewButton) { previewButton.classList.remove('outline'); previewButton.classList.add('primary','full'); personalization.append(previewButton); }
       // Status and retry/version controls stay next to the preview action.
       [...info.querySelectorAll(':scope > .gallery-status, :scope > .upload-warning, :scope > .artwork-version-controls')].forEach(node => personalization.append(node));
       if (!artworkReady) {
         personalization.insertAdjacentHTML('beforeend', '<p class="small">Free preview. No purchase necessary.</p>');
-        const prices = (catalog().variants || []).filter(verifiedVariant).map(variant => variant.priceCents);
-        if (prices.length) info.querySelector('.price').textContent = 'From ' + cartMoney(Math.min(...prices));
       }
       const configuration = document.createElement('div');
       configuration.className = 'gc-product-config';
       configuration.innerHTML = `<p class="gc-eyebrow">${artworkReady ? 'STEP 2 OF 2' : 'PRINT & FRAME OPTIONS'}</p><h2>Choose your size and frame</h2>`;
       personalization.after(configuration);
       for (const node of [...info.querySelectorAll(':scope > .label, :scope > .choices, :scope > .size-note, :scope > .frame-picker')]) configuration.append(node);
-      if (addButton) configuration.append(addButton);
-      const purchaseStatus = info.querySelector('#purchaseStatus');
-      if (purchaseStatus) configuration.append(purchaseStatus);
+      const addonPrice = digitalPrice();
+      if (centsValid(addonPrice) && addonPrice > 0) {
+        const selected = digitalSelections.get(state.current.id) === true;
+        const threshold = catalog().settings?.freeShippingThresholdCents;
+        const base = (canonicalCart?.totalCents || 0) + (variant?.priceCents || 0);
+        const unlocks = centsValid(threshold) && base < threshold && base + addonPrice >= threshold;
+        configuration.insertAdjacentHTML('beforeend', `<label class="gc-digital-upsell"><input type="checkbox" data-product-digital ${selected ? 'checked' : ''}><span><strong>Add a digital copy</strong><span class="gc-digital-description">High-resolution artwork to save, share or print.</span>${unlocks ? '<span class="gc-digital-shipping">Unlock free shipping with this add-on.</span>' : ''}</span><strong>+${cartMoney(addonPrice).replace(/\.00$/, '')}</strong></label>`);
+      }
+      if (addButton) {
+        configuration.append(addButton);
+        const readyToHang = variant?.supplierMappingVerified === true && variant.productSpecifications?.framedReadyToHang === true && variant.productSpecifications?.hangingHardware;
+        configuration.insertAdjacentHTML('beforeend', `<div class="gc-purchase-reassurance" aria-label="Purchase information"><div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><rect x="6" y="6" width="12" height="12"/></svg><span>${readyToHang ? 'Professionally framed &amp; ready to hang' : 'Professionally framed to order'}</span></div><div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Estimated delivery in 5–8 business days</span></div><div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11v12H3zM14 9h4l3 4v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-purchase-shipping>${esc(freeShippingCopy())}</span></div></div>`);
+      }
       if (!artworkReady && !sandboxMode()) configuration.classList.add('gc-config-secondary');
       const visual = $('.detail-grid > .stage');
-      if (visual && !visual.querySelector('.tag')) visual.insertAdjacentHTML('beforeend', `<span class="tag">${artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span>`);
+      if (visual && !visual.querySelector('.tag')) visual.insertAdjacentHTML('beforeend', `<span class="tag">${visual.classList.contains('artwork-frame-pending') ? 'Awaiting your artwork' : artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span>`);
       info.querySelectorAll('p.small').forEach(node => { if (node.textContent === 'Preview your pet before purchasing.') node.remove(); });
     }
     const suggestions = products.filter(product => product.id !== state.current.id && approvedDesign(product.id)).slice(0, 2);
-    if (artworkReady && suggestions.length) info.insertAdjacentHTML('beforeend', `<aside class="commerce-suggestions"><h3>Explore another design</h3><p class="small">Your pet photo is already saved.</p>${suggestions.map(product => `<button class="link" data-upsell-design="${esc(product.id)}">${esc(product.name)} →</button>`).join('')}</aside>`);
+    if (artworkReady && suggestions.length) info.insertAdjacentHTML('beforeend', `<aside class="commerce-suggestions"><h3>Explore another design</h3>${suggestions.map(product => `<button class="link" data-upsell-design="${esc(product.id)}">${esc(product.name)} →</button>`).join('')}</aside>`);
     refineProductDetail(info, artworkReady);
   }
-  function uploadTile(message) {
+    function uploadTile(message) {
     return '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M18 2v6m-3-3h6M3 17l5-5 4 4 3-3 5 5"/><circle cx="8" cy="8" r="1"/></svg><strong>Upload a photo</strong><span>' + esc(message) + '</span>';
   }
-  function productViewButtons(frames, active) {
-    return `<div class="gc-product-thumbnails" role="group" aria-label="Product images">${[['artwork','The artwork','View artwork close up'],['room','In your home','View artwork in a room'],['frame','Frame detail','View selected frame visualization']].map(([view,label,aria]) => `<button type="button" data-product-view="${view}" aria-label="${aria}" aria-pressed="${active===view}"><span class="gc-thumb-${view}">${frames}</span><span>${label}</span></button>`).join('')}</div>`;
+  function productUploadTile() {
+    const legacyUploadDesigns = ['sketchbook-0', 'sketchbook-1', 'sketchbook-2', 'character-0'];
+    const uploadSample = state.current.id === 'oil-0'
+      ? '/artwork/martini-dachshund-example-v2.png'
+      : state.current.id === 'oil-2'
+        ? '/artwork/dashschund-portrait.png'
+        : state.current.id === 'sketchbook-0'
+          ? '/artwork/dachschund-after.png'
+          : state.current.id === 'character-0'
+            ? '/artwork/belly-up-black-and-tan-dachshund.png'
+            : state.current.id === 'sketchbook-1'
+              ? '/artwork/dashschund-after-charc.png'
+              : state.current.id === 'lifestyle-0'
+                ? '/artwork/dachshund-bubble-bath-portrait-v1.png'
+                : legacyUploadDesigns.includes(state.current.id)
+                ? originalSample({ ...state.current, cat: state.current.cat === 'Lifestyle' ? 'Oil' : state.current.cat })
+                : sample(state.current);
+    return `<span class="gc-upload-examples" aria-hidden="true"><img class="gc-upload-source" src="${esc(assets.demo)}" alt=""><svg class="gc-upload-arrow" viewBox="0 0 24 24" fill="none"><path d="M4 12h15m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><img class="gc-upload-art" src="${esc(uploadSample)}" alt=""></span><span class="gc-upload-copy"><span class="gc-upload-prompt">See your pet in this design before you buy.</span><span class="gc-upload-action"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13v-8M18 2v6m-3-3h6M3 17l5-5 4 4 3-3 5 5"/><circle cx="8" cy="8" r="1"/></svg>Upload a photo</span><span class="gc-upload-reassurance">Free preview. No purchase necessary.</span></span>`;
+  }
+  function productRoomScale() {
+    const [width] = String(state.size).split(/[×x]/).map(Number);
+    const specs = variantFor()?.supplierMappingVerified === true ? variantFor()?.productSpecifications : null;
+    const frameWidth = Number.isFinite(specs?.frameWidthInches) && specs.frameWidthInches > 0 ? specs.frameWidthInches : 0.75;
+    const printWidth = Number.isFinite(width) && width > 0 ? width : 12;
+    const outerWidth = printWidth + 2 * frameWidth;
+    // The room is 80 inches wide; the console is 60 inches wide (75% of the scene). Keep
+    // furniture fixed while scaling the selected print and its frame together.
+    return `--room-print-width:${outerWidth / 80 * 100}%;--room-frame-padding:${frameWidth / outerWidth * 100}%;`;
+  }
+  function productRoomFurniture() {
+    return '<div class="gc-product-floor"></div><div class="gc-room-sideboard"><span class="gc-room-vase"></span><span class="gc-room-books"></span></div>';
+  }
+  function productViewButtons(frames, active, roomPreview = '') {
+    return `<div class="gc-product-thumbnails" role="group" aria-label="Product images">${[['artwork','The artwork','View artwork close up'],['room','In your home','View artwork in a room'],['frame','Frame detail','View selected frame visualization']].map(([view,label,aria]) => `<button type="button" data-product-view="${view}" aria-label="${aria}" aria-pressed="${active===view}"><span class="gc-thumb-${view}">${view === 'room' && roomPreview ? roomPreview : frames}</span><span>${label}</span></button>`).join('')}</div>`;
   }
   function refineProductDetail(info, artworkReady) {
     const grid = info.closest('.detail-grid');
@@ -937,7 +1240,9 @@
       const gallery = document.createElement('div');
       gallery.className = 'gc-product-gallery';
       if (pdpImageKey !== state.current.id) { pdpImageKey = state.current.id; pdpImageView = 'artwork'; }
-      gallery.innerHTML = `<div class="gc-product-scene" data-product-scene="${esc(pdpImageView)}"><div class="gc-product-wall"></div><div class="gc-product-console"><span></span><span></span></div><div class="gc-product-print">${visual.outerHTML}</div><span class="gc-scene-note">${artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Example artwork'}</span></div>${productViewButtons(visual.outerHTML, pdpImageView)}`;
+      const roomStyle = productRoomScale();
+      const roomPreview = `<span class="gc-room-thumbnail" style="${roomStyle}" aria-hidden="true"><span class="gc-product-wall"></span>${productRoomFurniture()}<span class="gc-product-print">${visual.outerHTML}</span></span>`;
+      gallery.innerHTML = `<div class="gc-product-scene gc-home-scale-scene" data-product-scene="${esc(pdpImageView)}" style="${roomStyle}"><div class="gc-product-wall"></div>${productRoomFurniture()}<div class="gc-product-print">${visual.outerHTML}<span class="gc-room-size">${esc(state.size)} inches</span></div><span class="gc-scene-note">${visual.classList.contains('artwork-frame-pending') ? 'Awaiting your artwork' : artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span><span class="gc-console-measure">60-inch console</span></div><p class="gc-room-scale-note" ${pdpImageView === 'room' ? '' : 'hidden'}>Shown above a 60-inch console. Approximate scale; selected print size excludes the frame.</p>${productViewButtons(visual.outerHTML, pdpImageView, roomPreview)}`;
       visual.replaceWith(gallery);
     }
     const eyebrow = info.querySelector(':scope > .small');
@@ -949,12 +1254,26 @@
     panel.querySelector('.gc-eyebrow')?.remove();
     panel.querySelector('h2').textContent = artworkReady ? 'Your personalized artwork' : 'Personalize your artwork';
     const upload = panel.querySelector('[data-upload]');
+    if (state.pet) {
+      const petSummary = panel.querySelector('.mini-pet');
+      if (petSummary) {
+        petSummary.classList.add('gc-saved-pet');
+        if (upload) {
+          upload.className = 'link gc-change-photo';
+          upload.textContent = 'Change photo';
+          petSummary.append(upload);
+        }
+      }
+    }
     if (upload && !state.pet) {
       upload.className = 'gc-product-upload';
-      upload.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M18 2v6m-3-3h6M3 17l5-5 4 4 3-3 5 5"/><circle cx="8" cy="8" r="1"/></svg><strong>Upload a photo</strong><span>See your pet in this artwork</span>';
+      upload.innerHTML = productUploadTile();
     }
     const reassurance = panel.querySelector(':scope > .small');
-    if (reassurance) reassurance.textContent = 'Free preview before you purchase.';
+    if (reassurance) {
+      if (upload && !state.pet) reassurance.remove();
+      else reassurance.textContent = 'Free preview before you purchase.';
+    }
     config.querySelector('.gc-eyebrow')?.remove();
     config.querySelector('h2')?.remove();
     const sizeLabel = config.querySelector('.label');
@@ -962,10 +1281,32 @@
     const sizeNote = config.querySelector('.size-note');
     if (sizeNote) info.querySelector('.product-details')?.before(sizeNote);
     const preview = panel.querySelector('[data-preview-design], [data-retry-art]');
-    if (preview) { preview.textContent = preview.hasAttribute('data-retry-art') ? 'Retry my preview →' : 'Create my preview →'; preview.classList.add('primary','full'); }
+    if (preview) {
+      preview.textContent = preview.hasAttribute('data-retry-art') ? 'Retry my preview →' : 'Create my framed preview →';
+      preview.classList.add('primary','full');
+      // Keep the manual fallback and retry beside the configuration controls.
+      config.querySelector('#add')?.before(preview);
+    }
+    if (state.pet && !artworkReady && !creationProgress) {
+      panel.querySelector('h2').textContent = 'Choose your frame';
+      panel.insertAdjacentHTML('beforeend', '<p class="small">Select a frame below to create your free preview. Your pet will appear only in this selected design and frame.</p>');
+      if (!currentArtwork(state.current.id) && !previewFrameSelected(state.current.id)) {
+        config.querySelectorAll('[data-frame]').forEach(button => {
+          button.classList.remove('selected');
+          button.setAttribute('aria-pressed', 'false');
+        });
+        if (preview) preview.disabled = true;
+      }
+    }
     // The upload tile itself opens the preview dialog; avoid a duplicate CTA.
     const add = config.querySelector('#add');
-    if (add && !artworkReady) add.hidden = true;
+    if (add && (!artworkReady || creationProgress?.designId === state.current.id)) {
+      add.hidden = false;
+      add.textContent = creationProgress || ['queued','running','processing'].includes(currentArtwork(state.current.id)?.generation_status) ? 'Creating your artwork…' : 'Preview your artwork to add to bag';
+    }
+    if (creationProgress?.designId === state.current.id) {
+      panel.innerHTML = `<h2>${creationProgress.error ? 'Your preview needs another try' : 'Your artwork is on its way'}</h2><p ${creationProgress.error ? 'role="alert"' : 'role="status"'}>${esc(creationProgress.error || creationProgress.message)}</p>${creationProgress.error ? '<button type="button" class="primary full" data-resume-creation>Try again</button><button type="button" class="link" data-upload>Choose another photo</button>' : '<p class="small">Make it yours below. Your preview will appear here automatically.</p>'}`;
+    }
   }
     function galleryView() {
     const matches = product => {
@@ -986,24 +1327,83 @@
     }).join('')}</div>` : '<p class="small">No artwork here yet. Preview a design with your pet to get started.</p>'}${!favoriteOnly ? `<h2 class="gallery-catalog-title">Design examples</h2>${Array.isArray(snapshot.templates) && !snapshot.templates.length ? '<p class="small" role="status">Personalization is currently unavailable. Explore the design examples below.</p>' : ''}<div class="gallery-grid">${list.map(product => { const template = templateFor(product.id); return `<article class="gallery-item" data-sample-design="${esc(product.id)}"><button data-product="${esc(product.id)}">${stage(product, null)}<div class="captionline">${esc(product.name)}</div></button><div class="small">${esc(template?.styleName || product.cat)}</div>${configuredProducts.has(product.id) && template?.themes?.length ? `<div class="small">${esc(template.themes.map(theme => theme.name).join(' · '))}</div>` : ''}${template?.description ? `<p class="small">${esc(template.description)}</p>` : ''}<p class="gallery-status">Design example</p><div class="gallery-actions">${generationButton(product.id)}</div></article>`; }).join('')}</div>` : ''}</section>`;
   }
   function versionControls(designId) {
-    const versions = snapshot.artworks.filter(artwork => artwork.pet_photo_id === currentPhoto()?.id && artwork.design_id === designId);
+    if (!ARTWORK_MANAGEMENT_ENABLED) return '';
+    const versions = snapshot.artworks.filter(artwork => artwork.pet_photo_id === currentPhoto()?.id && artwork.design_id === designId && matchesCurrentDesign(artwork));
     const artwork = currentArtwork(designId);
     const readyVersions = versions.filter(item => item.generation_status === 'ready');
     const pending = versions.filter(item => ['queued','running','processing'].includes(item.generation_status));
     return `<div class="artwork-version-controls">${readyVersions.length ? `<label for="artworkVersion">Artwork version</label><select id="artworkVersion">${readyVersions.map(item => `<option value="${esc(item.id)}" ${item.id === artwork?.id ? 'selected' : ''}>${esc(versionLabel(item))}</option>`).join('')}</select>${artwork?.generation_status === 'ready' ? favoriteButton(artwork) : ''}` : ''}${artwork?.generation_status === 'ready' && approvedDesign(designId) ? `<button class="outline" data-regenerate="${esc(artwork.id)}" ${pending.length || regenerationRequests.get(artwork.id)?.busy ? 'disabled' : ''}>Regenerate artwork</button>` : ''}${pending.map(item => `<p class="gallery-status" role="status">${esc(versionLabel(item))}: ${esc(versionStatus(item))}</p>`).join('')}${versions.filter(item => item.generation_status === 'failed').map(item => `<p class="gallery-status" role="status">${esc(versionLabel(item))}: ${esc(versionStatus(item))}</p>`).join('')}</div>`;
   }
   render = function () {
+    protectPrivateIndexing();
+    const previousDetails = document.querySelector('.detail-info .product-details');
+    const openSections = previousDetails?.dataset.product === state.current?.id && state.page === 'detail'
+      ? [...previousDetails.querySelectorAll('details[open]')].map(section => section.dataset.productSection) : [];
+    if (!ARTWORK_MANAGEMENT_ENABLED) favoriteOnly = false;
+    if (!ARTWORK_SETS_ENABLED && state.page === 'set') {
+      state.page = 'home';
+      pdpAnchor = ''; pdpFormat = ''; curatedCategory = ''; curatedIds = [];
+      setArtworkIds.clear(); builderOpen = false;
+    }
+    // Sample images also use expiring signed URLs. Replacing their decoded
+    // nodes during background refreshes can blank the frame under the pointer.
+    const sampleKey = image => {
+      const url = new URL(image.getAttribute('src'), location.href);
+      if (url.pathname.startsWith('/storage/v1/object/sign/')) url.search = '';
+      // Local cover recovery does not change the underlying artwork identity.
+      if (url.origin === location.origin && url.pathname.startsWith('/artwork/')) url.searchParams.delete('gc-image-retry');
+      return JSON.stringify([url.href, image.alt, image.className, image.getAttribute('style')]);
+    };
+    const loadedSamples = new Map();
+    document.querySelectorAll('#app .stage img:not([data-generated-preview])').forEach(image => {
+      // Keep requests in flight too. Rebuilding them on every refresh can
+      // repeatedly cancel a slow image before it ever gets decoded.
+      if (image.complete && !image.naturalWidth) return;
+      const key = sampleKey(image);
+      if (!loadedSamples.has(key)) loadedSamples.set(key, []);
+      loadedSamples.get(key).push(image);
+    });
+    // Polling and signed-URL renewal must not throw away already decoded pixels.
+    // Retain only the exact artwork version; a changed selection gets a new image.
+    const loadedPreviews = new Map();
+    document.querySelectorAll('#app .generated-artwork-image[data-preview-key]').forEach(holder => {
+      const image = holder.querySelector('img');
+      if (!image || (image.complete && !image.naturalWidth)) return;
+      const key = holder.dataset.previewKey;
+      if (!loadedPreviews.has(key)) loadedPreviews.set(key, []);
+      loadedPreviews.get(key).push(holder);
+    });
+    if (state.page === 'detail' && state.current) {
+      const designId = state.current.id;
+      // Only this design's explicit upload or existing artwork may restore its tile.
+      const versions = snapshot.artworks.filter(item => item.design_id === designId && item.id !== studyExampleArtworkId && matchesCurrentDesign(item));
+      const artwork = versions.find(item => item.id === selectedArtworkIds[designId]) || versions.find(item => item.generation_status === 'ready') || versions[0];
+      // Study is a public-example landing page. Historical artwork alone is
+      // not a new upload; only an explicit upload/gallery choice may fill it.
+      const photoId = Object.hasOwn(designPhotoIds, designId) ? designPhotoIds[designId] : designId === 'sketchbook-1' ? null : artwork?.pet_photo_id;
+      const photo = snapshot.photos.find(item => item.id === photoId);
+      if (photo) designPhotoIds[designId] = photo.id;
+      if (photo) selectedPhotoIds[photo.pet_id] = photo.id;
+      state.pet = photo ? petView(photo.pet_id, photo.pet_photo_id) : null;
+    }
     if (state.pet || ['gallery','set','order'].includes(state.page)) window.goodcompanyAnalytics?.sensitive();
     if (state.pet) state.pet = petView(state.pet.id);
     if (state.page === 'order' && orderView) { $('#app').innerHTML = orderView; renderCart(); }
+    else if (state.page === 'create') { $('#app').innerHTML = creationView(); renderCart(); }
     else if (state.page === 'set') { $('#app').innerHTML = setView(); renderCart(); }
     else if (state.page === 'gallery') {
       $('#app').innerHTML = galleryView();
-      $('.gallery-set-bar')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: builderOpen
-        ? `<button class="link" data-close-builder>← Back to my artwork</button>${setBuilder()}`
-        : '<aside class="gallery-duo-intro"><div><h2>Make it a pair</h2><p class="small">Two favorite styles, two pets, or a matching pair for your wall. Build a Duo when you’re ready.</p></div><button class="outline" data-open-builder>Build a Duo</button></aside>' }));
-      if (!builderOpen) document.querySelectorAll('.gallery-set-choice').forEach(element => element.remove());
-      else if (curatedCategory) {
+      if (!ARTWORK_MANAGEMENT_ENABLED) $('.tabs [data-gallery-filter]')?.closest('.tabs')?.remove();
+      if (ARTWORK_SETS_ENABLED) {
+        $('.gallery-set-bar')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: builderOpen
+          ? `<button class="link" data-close-builder>← Back to my artwork</button>${setBuilder()}`
+          : '<aside class="gallery-duo-intro"><div><h2>Make it a pair</h2><p class="small">Two favorite styles, two pets, or a matching pair for your wall. Build a Duo when you’re ready.</p></div><button class="outline" data-open-builder>Build a Duo</button></aside>' }));
+      } else {
+        $('.gallery-set-bar')?.remove();
+        document.querySelectorAll('.gallery-set-choice').forEach(element => element.remove());
+      }
+      if (ARTWORK_SETS_ENABLED && !builderOpen) document.querySelectorAll('.gallery-set-choice').forEach(element => element.remove());
+      else if (ARTWORK_SETS_ENABLED && curatedCategory) {
         // A ready piece appears in the set builder and in artwork history. Give
         // it a single selection control to avoid conflicting duplicate checkboxes.
         const companionIds = new Set([...document.querySelectorAll('.gc-companion [data-set-artwork]')].map(input => input.dataset.setArtwork));
@@ -1017,47 +1417,85 @@
       // The legacy demo checkout contains raw card fields. Only hosted Checkout is supported.
       if (state.page === 'checkout') state.page = 'shop';
       originalRender();
-      if (state.pet && state.page === 'shop') {
-        $('.petbar')?.insertAdjacentHTML('afterend', controls());
-        $('.petbar')?.insertAdjacentHTML('afterend', photoNotice());
-        document.querySelectorAll('.product').forEach(element => {
-          const designId = element.querySelector('[data-product]')?.dataset.product;
-          if (designId) element.insertAdjacentHTML('beforeend', `<p class="gallery-status">${esc(artworkStatus(designId))}</p>${generationButton(designId)}`);
-        });
+      if (state.page === 'shop') {
+        const petbarElement = $('.petbar');
+        if (petbarElement) {
+          if (state.cat === 'All') {
+            // The header catalog entry starts with products, not gallery setup.
+            // Keep the saved pet in state for previews and the dedicated gallery.
+            const section = $('#app > .section');
+            const firstProducts = section?.querySelector(':scope > .grouphead, :scope > .products');
+            if (firstProducts) {
+              while (section.firstElementChild !== firstProducts) section.firstElementChild.remove();
+            }
+          }
+          const subtitle = petbarElement.querySelector('.small');
+          if (subtitle) subtitle.textContent = state.pet ? 'Choose a design to preview with your saved photo.' : 'Choose a design, then upload your pet to preview it.';
+          if (!state.pet) petbarElement.remove();
+        }
       }
       if (state.page === 'detail' && !state.pet && !approvedDesign(state.current.id)) {
         const uploadButton = $('.detail-info [data-upload]');
         if (uploadButton) {
           uploadButton.textContent = 'Upload photo';
-          uploadButton.insertAdjacentHTML('afterend', '<p class="gallery-status">Personalization unavailable for this design</p>');
         }
       }
       if (state.pet && state.page === 'detail') {
         const photoOnly = !state.pet.art?.[state.current.id];
-        $('.mini-pet .small').textContent = photoOnly ? 'Original photo · not generated artwork' : 'Your generated artwork';
-        $('.mini-pet')?.insertAdjacentHTML('afterend', photoNotice());
+        const petCaption = $('.mini-pet .small');
+        if (petCaption) {
+          petCaption.textContent = 'Your generated artwork';
+          petCaption.hidden = photoOnly;
+        }
         $('.mini-pet')?.insertAdjacentHTML('afterend', versionControls(state.current.id));
         const artwork = currentArtwork(state.current.id);
-        if (artwork?.generation_status !== 'ready') {
-          $('.mini-pet')?.insertAdjacentHTML('afterend', `<p class="gallery-status" role="status">${esc(artworkStatus(state.current.id))}</p>${generationButton(state.current.id)}`);
+        if (artwork?.generation_status !== 'ready' && generationAvailable()) {
+          $('.mini-pet')?.insertAdjacentHTML('afterend', `<p class="gallery-status" role="status">${esc(artworkStatus(state.current.id))}</p>${approvedDesign(state.current.id) ? generationButton(state.current.id) : ''}`);
         }
       }
       if (state.page === 'detail') {
         enhanceDetail();
+        document.querySelectorAll('.detail-info .product-details details').forEach(section => { section.open = openSections.includes(section.dataset.productSection); });
         const uploadButton = $('.detail-info [data-upload]');
         if (uploadButton && !uploadButton.classList.contains('gc-product-upload') && !state.pet && approvedDesign(state.current.id)) uploadButton.textContent = generationAvailable() ? 'Upload photo & preview →' : 'Save pet photo';
       }
     }
+    document.querySelectorAll('#app .generated-artwork-image[data-preview-key]').forEach(holder => {
+      const previous = loadedPreviews.get(holder.dataset.previewKey)?.shift();
+      if (previous) {
+        const image = previous.querySelector('img');
+        const decoded = image.complete && image.naturalWidth > 0;
+        // Signed URLs may change while a request is pending. Retain actual
+        // pixels, not an outdated request that prevents a renewed URL loading.
+        if (decoded || image.src === holder.querySelector('img')?.src) {
+          if (decoded) previous.classList.add('is-loaded');
+          holder.replaceWith(previous);
+        }
+      }
+    });
+    document.querySelectorAll('#app .stage img:not([data-generated-preview])').forEach(image => {
+      const previous = loadedSamples.get(sampleKey(image))?.shift();
+      if (previous) image.replaceWith(previous);
+    });
     if (!generationAvailable()) {
       document.querySelectorAll('[data-upload]').forEach(button => { button.title = 'Upload and save a private photo without AI artwork'; });
     }
     if (state.page === 'shop') {
-      const petbarElement = $('.petbar');
-      if (petbarElement) {
-        const subtitle = petbarElement.querySelector('.small');
-        if (subtitle) subtitle.textContent = state.pet ? 'Choose a design to preview with your saved photo.' : 'Choose a design, then upload your pet to preview it.';
-        if (!state.pet) petbarElement.remove();
+      if (state.cat === 'All') {
+        // The header catalog entry starts with products, not gallery setup.
+        // Keep the saved pet in state for previews and the dedicated gallery.
+        const section = $('#app > .section');
+        const firstProducts = section?.querySelector(':scope > .grouphead, :scope > .products');
+        if (firstProducts) {
+          while (section.firstElementChild !== firstProducts) section.firstElementChild.remove();
+        }
       }
+        const petbarElement = $('.petbar');
+        if (petbarElement) {
+          const subtitle = petbarElement.querySelector('.small');
+          if (subtitle) subtitle.textContent = state.pet ? 'Choose a design to preview with your saved photo.' : 'Choose a design, then upload your pet to preview it.';
+          if (!state.pet) petbarElement.remove();
+        }
     }
     if (state.page === 'home' || state.page === 'shop') {
       const verifiedPrices = (catalog().variants || []).filter(verifiedVariant).map(variant => variant.priceCents);
@@ -1065,31 +1503,34 @@
         element.textContent = verifiedPrices.length ? `From ${cartMoney(Math.min(...verifiedPrices))}` : 'Sample · purchasing pending';
       });
       document.querySelectorAll('#app .bundle-note').forEach(element => {
+        if (!ARTWORK_SETS_ENABLED) { element.remove(); return; }
         const bundle = approvedBundle(3);
         element.innerHTML = `<div><strong>Better together.</strong> ${bundle ? `Three ${esc(state.size)} pieces for ${cartMoney(bundle.priceCents)} with ${esc(frameLabel(state.frame))}.` : 'Mix designs and pets in a Duo or Gallery set. Approved pricing appears when available.'}</div><button class="link" data-open-builder>Build your set →</button>`;
       });
     }
-    if (sandboxMode()) $('#app').insertAdjacentHTML('afterbegin', '<div class="sandbox-banner" role="status">Stripe sandbox mode · test payments only · no printing or shipping</div>');
+    if (sandboxMode()) $('#app').insertAdjacentHTML('afterbegin', `<div class="sandbox-banner" role="status">${snapshot.sandbox?.arteloTestOrders ? 'Stripe sandbox · personalized PDF → Artelo Ignored test order · no real printing or shipping' : 'Stripe sandbox mode · test payments only · no printing or shipping'}</div>`);
     const setsNav = document.querySelector('header nav [data-gallery-sets]');
     if (setsNav) setsNav.hidden = !curatedFormats.some(visibleFormat);
+    optimizeDisplayImages($('#app'));
     rememberView();
     window.lucide?.createIcons();
   };
   priceInfo = function () {
     return { subtotal: (canonicalCart?.subtotalCents || 0) / 100, discount: (canonicalCart?.discountCents || 0) / 100, total: (canonicalCart?.totalCents || 0) / 100 };
   };
-  const cartMoney = cents => new Intl.NumberFormat('en-US', { style: 'currency', currency: canonicalCart?.currency || 'usd' }).format(cents / 100);
   cartRows = function (edit) {
     return state.cart.map((item, index) => {
       const preview = item.previewUrl ? stage(item.p, item.pet, item.frame) : '<div class="cart-preview-missing" role="img" aria-label="Saved artwork preview unavailable">Preview unavailable</div>';
       const pending = item.id.startsWith('pending-');
       const disabled = !item.available || !verifiedVariant(variantFor(item.size, item.frame)) || pending || ownershipPending || pendingOperations.some(operation => operation.uncertain);
-      const sizes = [...new Set([item.size, ...configuredSizes()])];
+      const sizes = sortSizes([item.size, ...configuredSizes()]);
       const frames = Object.fromEntries([...new Set([item.frame, ...configuredFrames()])].map(frame => [frame, frameLabel(frame)]));
       return `<div class="cartitem" data-cart-item="${esc(item.id)}">${preview}<div><div class="row"><span>${esc(item.p.name)}</span><span>${pending ? 'Saving selection…' : cartMoney(item.unitPriceCents * item.qty)}</span></div><div class="small">${esc(item.pet.name || 'Your pet')} · ${esc(item.p.cat)}</div>${!item.available ? '<p class="cart-unavailable" role="status">This saved artwork is unavailable. Remove it before checkout.</p>' : ''}${item.digitalAddon ? '<div class="small">Digital artwork included</div>' : ''}${edit ? `<div class="cart-options"><label>Size<select data-cart-field="size" data-item-id="${esc(item.id)}" ${disabled ? 'disabled' : ''}>${sizes.map(size => `<option ${size === item.size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label><label>Frame<select data-cart-field="frame" data-item-id="${esc(item.id)}" ${disabled ? 'disabled' : ''}>${Object.entries(frames).map(([value, label]) => `<option value="${esc(value)}" ${value === item.frame ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label></div><div class="qty"><button data-qty="${index},-1" aria-label="Decrease quantity" ${item.qty <= 1 || disabled ? 'disabled' : ''}>−</button><span aria-live="polite">${item.qty}</span><button data-qty="${index},1" aria-label="Increase quantity" ${item.qty >= 99 || disabled ? 'disabled' : ''}>+</button><button data-remove="${index}" class="link" ${pending ? 'disabled' : ''}>Remove</button></div>` : `<div class="small">${esc(item.size)} · ${esc(frameLabels[item.frame] || item.frame)} · Qty ${item.qty}</div>`}</div></div>`;
     }).join('');
   };
   renderCart = function () {
+    const purchaseShipping = document.querySelector('[data-purchase-shipping]');
+    if (purchaseShipping) purchaseShipping.textContent = freeShippingCopy();
     if (cartLoading) {
       $('#bag').textContent = 'Bag (loading…)';
       $('#cartTitle').textContent = 'Your bag';
@@ -1110,7 +1551,10 @@
       }
       if (!verifiedVariant(variantFor(item.size, item.frame)) && !item.id.startsWith('pending-')) row.insertAdjacentHTML('beforeend', '<p class="cart-unavailable" role="status">This configuration is awaiting supplier verification. Choose a verified size/frame or remove it before checkout.</p>');
       if (item.artworkAvailable && !verifiedVariant(variantFor(item.size, item.frame))) {
-        const configurations = (catalog().variants || []).map((variant, index) => ({ variant, index })).filter(({ variant }) => verifiedVariant(variant));
+        const configurations = sortSizes((catalog().variants || []).map((variant, index) => ({ variant, index })).filter(({ variant }) => verifiedVariant(variant)).map(({variant,index}) => sizeLabel(variant)).filter(size => typeof size === 'string')).map(size => {
+          const index = (catalog().variants || []).findIndex(variant => sizeLabel(variant) === size);
+          return { variant: (catalog().variants || {})[index], index };
+        });
         if (configurations.length) row.lastElementChild.insertAdjacentHTML('afterend', `<label class="commerce-recovery">Verified size &amp; frame<select data-cart-configuration data-item-id="${esc(item.id)}" ${blocked ? 'disabled' : ''}><option value="">Choose a verified configuration</option>${configurations.map(({ variant, index }) => `<option value="${index}">${esc(sizeLabel(variant))} · ${esc(frameLabel(variant.frame))}</option>`).join('')}</select></label>`);
       }
       if (!verifiedVariant(variantFor(item.size, item.frame))) row.querySelector('[data-cart-field="digitalAddon"]')?.setAttribute('disabled', '');
@@ -1123,15 +1567,22 @@
       }
     });
     const shippingVerified = canonicalCart.shippingVerified === true && centsValid(canonicalCart.shippingCents);
-    const suggestions = (canonicalCart.bundleSuggestions || []).filter(suggestion => [2, 3].includes(suggestion.quantity) && [suggestion.priceCents, suggestion.savingsCents, suggestion.additionalCents].every(centsValid));
-    $('#cartBottom').innerHTML = state.cart.length ? `<div class="commerce-totals"><div class="totalrow"><span>Subtotal</span><span>${cartMoney(canonicalCart.subtotalCents)}</span></div>${canonicalCart.discountCents ? `<div class="totalrow"><span>Set savings</span><span>−${cartMoney(canonicalCart.discountCents)}</span></div>` : ''}<div class="totalrow"><span>Shipping estimate</span><span>${shippingVerified ? canonicalCart.shippingCents === 0 ? 'Free' : cartMoney(canonicalCart.shippingCents) : 'Awaiting verification'}</span></div><div class="totalrow"><span>Tax</span><span>Calculated at Stripe Checkout</span></div><div class="totalrow"><strong>Estimated total before tax</strong><strong>${shippingVerified && centsValid(canonicalCart.estimatedTotalCents) ? cartMoney(canonicalCart.estimatedTotalCents) : 'Pending shipping'}</strong></div></div>${shippingVerified && centsValid(canonicalCart.freeShippingRemainingCents) ? `<p class="small" role="status">${canonicalCart.freeShippingRemainingCents > 0 ? `${cartMoney(canonicalCart.freeShippingRemainingCents)} more after discounts to qualify for free shipping.` : 'Your bag qualifies for verified free shipping.'}</p>` : ''}${suggestions.length ? `<aside class="commerce-suggestions"><h3>Better together</h3>${suggestions.map(suggestion => `<p>${suggestion.quantity} pieces · ${cartMoney(suggestion.priceCents)} · Save ${cartMoney(suggestion.savingsCents)} · ${cartMoney(suggestion.additionalCents)} additional · ${esc(suggestion.size)} · ${esc(suggestion.frameTier)}</p>`).join('')}<button class="link" data-open-builder data-cart-upsell>Explore a set — keep your existing bag</button></aside>` : ''}<button class="primary full" id="goCheckout">Continue to Stripe Checkout →</button><p class="small">Secure hosted checkout. Shipping details and applicable tax are handled at Stripe; no card details are entered here.</p>` : '';
+    const suggestions = ARTWORK_SETS_ENABLED ? (canonicalCart.bundleSuggestions || []).filter(suggestion => [2, 3].includes(suggestion.quantity) && [suggestion.priceCents, suggestion.savingsCents, suggestion.additionalCents].every(centsValid)) : [];
+    $('#cartBottom').innerHTML = state.cart.length ? `<div class="commerce-totals"><div class="totalrow"><span>Subtotal</span><span>${cartMoney(canonicalCart.subtotalCents)}</span></div>${canonicalCart.discountCents ? `<div class="totalrow"><span>${ARTWORK_SETS_ENABLED ? 'Set savings' : 'Savings'}</span><span>−${cartMoney(canonicalCart.discountCents)}</span></div>` : ''}<div class="totalrow"><span>Shipping estimate</span><span>${shippingVerified ? canonicalCart.shippingCents === 0 ? 'Free' : cartMoney(canonicalCart.shippingCents) : 'Awaiting verification'}</span></div><div class="totalrow"><span>Tax</span><span>Calculated at Stripe Checkout</span></div><div class="totalrow"><strong>Estimated total before tax</strong><strong>${shippingVerified && centsValid(canonicalCart.estimatedTotalCents) ? cartMoney(canonicalCart.estimatedTotalCents) : 'Pending shipping'}</strong></div></div>${shippingVerified && centsValid(canonicalCart.freeShippingRemainingCents) ? `<p class="small" role="status">${canonicalCart.freeShippingRemainingCents > 0 ? `${cartMoney(canonicalCart.freeShippingRemainingCents)} more after discounts to qualify for free shipping.` : 'Your bag qualifies for verified free shipping.'}</p>` : ''}${suggestions.length ? `<aside class="commerce-suggestions"><h3>Better together</h3>${suggestions.map(suggestion => `<p>${suggestion.quantity} pieces · ${cartMoney(suggestion.priceCents)} · Save ${cartMoney(suggestion.savingsCents)} · ${cartMoney(suggestion.additionalCents)} additional · ${esc(suggestion.size)} · ${esc(suggestion.frameTier)}</p>`).join('')}<button class="link" data-open-builder data-cart-upsell>Explore a set — keep your existing bag</button></aside>` : ''}<button class="primary full" id="goCheckout">Continue to Stripe Checkout →</button><p class="small">Secure hosted checkout. Shipping details and applicable tax are handled at Stripe; no card details are entered here.</p>` : '';
+    const remaining = canonicalCart.freeShippingRemainingCents;
+    const threshold = catalog().settings?.freeShippingThresholdCents;
+    if (state.cart.length && shippingVerified && centsValid(remaining) && centsValid(threshold) && threshold > 0) {
+      const progress = Math.max(0, Math.min(threshold, threshold - remaining));
+      const message = remaining > 0 ? `Add ${cartMoney(remaining)} to unlock Free Shipping` : 'Free Shipping unlocked!';
+      $('#cartBottom').insertAdjacentHTML('afterbegin', `<div class="gc-shipping-progress"><p role="status" aria-live="polite"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 5h11v12H3zM14 9h4l3 4v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg><span>${esc(message)}</span></p><progress max="${threshold}" value="${progress}" aria-label="Progress toward free shipping" aria-valuetext="${esc(message)}"></progress></div>`);
+    }
     const notices = canonicalCart?.notices || [];
     if (notices.length) $('#cartBottom').insertAdjacentHTML('afterbegin', `<div class="cart-notices" role="status">${notices.map(notice => `<p>${esc(notice.message || (notice.code === 'price_changed' ? 'A price or discount has changed. Your bag shows the current price.' : notice.code === 'preview_unavailable' ? 'A saved preview is temporarily unavailable.' : 'Review your saved selections before checkout.'))}</p>`).join('')}</div>`);
     if (cartError) $('#cartBottom').insertAdjacentHTML('afterbegin', `<p class="cart-unavailable" role="alert">${esc(cartError.message)} <button class="link" data-cart-refresh>${pendingOperations.some(operation => operation.uncertain) ? 'Retry saving bag' : 'Retry loading bag'}</button></p>`);
     if (pendingOperations.length) $('#cartBottom').insertAdjacentHTML('afterbegin', '<p class="small" role="status">Saving your bag…</p>');
     const checkout = $('#goCheckout');
     if (sandboxMode()) {
-      $('#cartBottom').insertAdjacentHTML('afterbegin', '<p class="sandbox-banner" role="status">TEST BAG — simulated payment only. No real order or fulfillment.</p>');
+      $('#cartBottom').insertAdjacentHTML('afterbegin', `<p class="sandbox-banner" role="status">${snapshot.sandbox?.arteloTestOrders ? 'TEST BAG — sandbox payment → Artelo Ignored test order. No real manufacturing or shipping.' : 'TEST BAG — simulated payment only. No real order or fulfillment.'}</p>`);
       if (checkout) checkout.textContent = snapshot.sandbox.webhookReady ? 'Test Stripe Checkout' : 'Webhook listener not ready';
     }
     if (checkout) checkout.disabled = Boolean((sandboxMode() && !snapshot.sandbox.webhookReady) || ownershipPending || pendingOperations.length || cartError || !shippingVerified || state.cart.some(item => !item.available || !verifiedVariant(variantFor(item.size, item.frame))));
@@ -1143,10 +1594,13 @@
     if (sandboxMode()) {
       const photo = currentPhoto();
       if (!photo?.thumbnailUrl) return toast('Save your photo before testing the bag.');
+      const artwork = currentArtwork(state.current?.id);
+      if (snapshot.sandbox?.arteloTestOrders && (artwork?.generation_status !== 'ready' || !artwork.artworkVersionId)) return toast('Finish your personalized artwork before adding it to the Artelo test bag.');
       addBusy = true;
       try {
         const task = enqueue({ type: 'add', item: { photoId: photo.id, productId: state.current.id,
-          size: state.size, frame: state.frame, quantity: 1, digitalAddon: false },
+          ...(snapshot.sandbox?.arteloTestOrders ? { artworkId: artwork.id, artworkVersionId: artwork.artworkVersionId } : {}),
+          size: state.size, frame: state.frame, quantity: 1, digitalAddon: digitalSelections.get(state.current.id) === true },
           preview: { id: `pending-${crypto.randomUUID()}`, productId: state.current.id, petId: photo.pet_id,
             photoId: photo.id, petName: state.pet.name, previewUrl: photo.thumbnailUrl, available: true } });
         open('cart'); await task;
@@ -1160,7 +1614,7 @@
     if (existing && existing.qty >= 99) return toast('You can add up to 99 of each print.');
     addBusy = true;
     try {
-      const task = enqueue({ type: 'add', item: { artworkId: artwork.id, ...(artwork.artworkVersionId ? { artworkVersionId: artwork.artworkVersionId } : {}), size: state.size, frame: state.frame, quantity: 1, digitalAddon: false },
+      const task = enqueue({ type: 'add', item: { artworkId: artwork.id, ...(artwork.artworkVersionId ? { artworkVersionId: artwork.artworkVersionId } : {}), size: state.size, frame: state.frame, quantity: 1, digitalAddon: digitalSelections.get(state.current.id) === true },
         preview: { id: `pending-${crypto.randomUUID()}`, productId: state.current.id, petId: state.pet.id, photoId: artwork.pet_photo_id,
           petName: state.pet.name, previewUrl: artwork.previewUrl, available: true } });
       open('cart');
@@ -1258,6 +1712,7 @@
   }
   upload = function () {
     if (uploadBusy) return;
+    window.goodcompanyAnalytics?.sensitive();
     previousFocus = document.activeElement;
     modalContext = { page: state.page, current: state.current, size: state.size, frame: state.frame, cat: state.cat };
     pendingFile = null;
@@ -1271,11 +1726,13 @@
       $('#uploadInner > p').textContent = 'Upload one photo to preview all ' + setQuantity + ' designs in your set.';
       $('#generate').textContent = 'Preview my gallery set';
     } else if (modalContext.page !== 'detail') {
-      $('#uploadInner > p').textContent = 'Save your pet photo once, then choose which artwork to preview.';
-      $('#generate').textContent = 'Save photo';
+      $('#uploadTitle').textContent = 'Upload your pet';
+      $('#uploadInner > p').textContent = 'First, upload a clear photo. Next, choose your artwork and frame. Then we’ll create your free preview.';
+      $('#generate').textContent = 'Continue to artwork & frame →';
     } else {
-      $('#uploadTitle').textContent = 'Make it yours';
-      $('#generate').textContent = 'Preview my artwork';
+      $('#uploadTitle').textContent = 'Upload your pet';
+      $('#uploadInner > p').textContent = 'Upload a clear photo to create your free preview. Choose your size and frame while it loads.';
+      $('#generate').textContent = 'Create preview →';
     }
     if (!generationAvailable() || (modalContext.page === 'detail' && !approvedDesign(modalContext.current.id))) {
       $('#uploadInner > p').textContent = 'Upload and save your pet photo privately. Artwork generation is not available yet.';
@@ -1354,18 +1811,23 @@
         pendingFile.photoId = photo.photoId;
         $('#uploadStatus').textContent = 'Processing photo';
       }
-      const createArtwork = generationAvailable() && modalContext.page === 'detail' && approvedDesign(modalContext.current.id);
-      // Queue only the design the customer explicitly selected, never an initial batch.
-      if (createArtwork) await api('/generate', { photoId: pendingFile.photoId, designId: modalContext.current.id });
+      // Save the photo first; selecting artwork and then a frame starts its preview.
       await refresh();
       const photo = snapshot.photos.find(item => item.id === pendingFile.photoId);
       if (photo) { selectedPhotoIds[photo.pet_id] = photo.id; state.pet = petView(photo.pet_id); }
       Object.assign(state, modalContext);
+      if (photo && modalContext.page === 'detail') designPhotoIds[modalContext.current.id] = photo.id;
+      if (['home','create'].includes(modalContext.page)) {
+        close('upload'); navigateCreation('create');
+        toast('Photo saved. Choose your artwork and frame.');
+        return;
+      }
       if (!['detail','set','shop'].includes(modalContext.page)) state.page = 'gallery';
       close('upload'); render();
       if (state.page === 'set' && photo) await requestCuratedPreviews(photo.id);
       if (state.page === 'gallery') void track('gallery_viewed');
-      if (state.page !== 'set') toast(createArtwork ? 'Your photo is saved. Artwork is queued.' : 'Your photo is saved. Choose a design to preview.');
+      if (state.page === 'detail' && photo) await requestSelectedPreview(state.current.id).catch(error => toast(error.message));
+      if (!['detail', 'set'].includes(state.page)) toast('Your photo is saved. Choose your artwork to create your preview.');
     } catch (error) {
       $('#uploadError').textContent = error.message || "Your photo couldn't be uploaded. Please try again.";
       $('#uploadStatus').textContent = error.code === 'generation_limit_reached' ? 'Generation limit reached' : 'Upload failed';
@@ -1380,14 +1842,108 @@
   document.addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.dataset.frame && state.page === 'detail' && state.pet) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (button.disabled || ownershipPending || !configuredFrames().includes(button.dataset.frame)) return;
+      state.frame = button.dataset.frame;
+      previewFrames.set(previewFrameKey(state.current.id), state.frame);
+      render(); void track('frame_selected');
+      try { await requestSelectedPreview(state.current.id); }
+      catch (error) { toast(error.message); }
+      return;
+    }
+    // Replace the legacy in-memory cart controls before their bubbling handler
+    // runs. Prices and shipping must come from the saved, revisioned cart.
+    if (button.matches('[data-qty], [data-remove]')) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (button.disabled || ownershipPending || pendingOperations.some(operation => operation.uncertain)) return;
+      const item = state.cart.find(candidate => candidate.id === button.closest('[data-cart-item]')?.dataset.cartItem);
+      if (!item || item.id.startsWith('pending-')) return;
+      try {
+        if (button.hasAttribute('data-remove')) await enqueue({ type: 'remove', itemId: item.id });
+
+        else {
+          const delta = Number(button.dataset.qty.split(',')[1]);
+
+          if (![-1, 1].includes(delta) || !item.available || !verifiedVariant(variantFor(item.size, item.frame))
+            || item.qty + delta < 1 || item.qty + delta > 99) return;
+          await enqueue({ type: 'update', itemId: item.id, item: {}, delta });
+        }
+      } catch (error) { toast(error.message); }
+      return;
+    }
+    if (button.hasAttribute('data-product-view')) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      const view = button.dataset.productView;
+      const gallery = button.closest('.gc-product-gallery');
+      if (!gallery || !['artwork', 'room', 'frame'].includes(view)) return;
+      pdpImageView = view;
+      gallery.querySelector(':scope > .gc-product-scene')?.setAttribute('data-product-scene', view);
+      gallery.querySelectorAll('[data-product-view]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.productView === view)));
+      const note = gallery.querySelector('.gc-room-scale-note');
+      if (note) note.hidden = view !== 'room';
+      return;
+    }
+    if (!ARTWORK_MANAGEMENT_ENABLED && button.matches('[data-regenerate], [data-favorite], [data-gallery-filter="favorites"]')) return;
+    if (!ARTWORK_SETS_ENABLED && button.matches('[data-pdp-format], [data-curated-set], [data-preview-set], [data-open-builder], [data-close-builder], [data-unset-artwork], [data-add-set], [data-gallery-sets]')) return;
     if (button.hasAttribute('data-upload')) { window.goodcompanyAnalytics?.sensitive(); void track('homepage_cta_clicked'); }
     if (button.hasAttribute('data-shop')) { void track('collection_viewed'); void track('art_style_selected'); }
     if (button.dataset.product) void track('design_selected');
     try {
+      if (button.hasAttribute('data-home')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        window.goodcompanyStripe?.cancelOrderView?.();
+        orderView = null;
+        state.page = 'home';
+        state.current = null;
+        const url = new URL(location.href);
+        for (const key of ['order', 'checkout', 'session_id', 'collection', 'product', 'create']) url.searchParams.delete(key);
+        url.hash = '';
+        history.replaceState(history.state, '', url);
+        close('cart');
+        close('upload');
+        render();
+        window.scrollTo(0, 0);
+        return;
+      }
       if (button.hasAttribute('data-start-shopping')) {
-        if (state.page !== 'home') { state.page = 'home'; render(); }
-        document.getElementById('home-artwork')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        creationFilter = 'All';
+        upload();
         void track('homepage_cta_clicked');
+      }
+      else if (button.hasAttribute('data-create-filter')) {
+        creationFilter = button.dataset.createFilter;
+        render();
+        [...document.querySelectorAll('[data-create-filter]')].find(item => item.dataset.createFilter === creationFilter)?.focus({ preventScroll: true });
+        void track('art_style_selected');
+      }
+      else if (button.dataset.createPreview) {
+        if (uploadBusy) return;
+        const product = products.find(item => item.id === button.dataset.createPreview);
+        if (!product) return;
+        const photo = currentPhoto();
+        if (photo) {
+          designPhotoIds[product.id] = photo.id;
+          navigateCreation('detail', product);
+          void track('design_selected');
+          await requestSelectedPreview(product.id);
+          return;
+        }
+        const previous = { page: state.page, current: state.current, cat: state.cat };
+        state.page = 'detail'; state.current = product; state.cat = product.cat;
+        upload();
+        Object.assign(state, previous);
+        void track('design_selected');
+      }
+      else if (button.dataset.product && currentPhoto()) {
+        const product = products.find(item => item.id === button.dataset.product);
+        if (!product) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        designPhotoIds[product.id] = currentPhoto().id;
+        navigateCreation('detail', product);
+        void track('product_viewed');
+        await requestSelectedPreview(product.id);
       }
       else if (button.hasAttribute('data-home-style') && state.page === 'home') {
         const value = button.dataset.homeStyle;
@@ -1437,7 +1993,7 @@
         const category = button.dataset.curatedSet;
         if (!products.some(product => product.cat === category) || addBusy || ownershipPending || curatedBusy) return;
         const quantity = Number(button.dataset.setCount) === 2 ? 2 : 3;
-        const definition = curatedFormats.find(set => set.category === category && set.designIds.length === quantity);
+        const definition = curatedFormats.find(set => set.category === category && set.designIds.length === 3);
         if (!definition) return;
         pdpAnchor = ''; pdpFormat = '';
         curatedIds = [...definition.designIds];
@@ -1469,8 +2025,7 @@
         const product = products.find(product => product.id === button.dataset.upsellDesign);
         if (!product) return;
         state.current = product; state.page = 'detail'; render(); void track('upsell_clicked'); void track('product_viewed');
-      }
-      else if (button.dataset.selectArtwork) {
+      } else if (button.dataset.selectArtwork) {
         const artwork = snapshot.artworks.find(item => item.id === button.dataset.selectArtwork && item.generation_status === 'ready');
         if (artwork) { selectArtwork(artwork); state.current = products.find(product => product.id === artwork.design_id); state.page = 'detail'; render(); void track('product_viewed'); }
       } else if (button.dataset.regenerate) {
@@ -1503,7 +2058,7 @@
       else if (button.dataset.previewDesign) {
         if (!approvedDesign(button.dataset.previewDesign)) return;
         button.disabled = true;
-        await api('/generate', { photoId: currentPhoto()?.id, designId: button.dataset.previewDesign }); await refresh();
+        await requestSelectedPreview(button.dataset.previewDesign);
       } else if (button.dataset.retryArt) { if (state.page === 'set' && !approvedBundle(setQuantity)) return; button.disabled = true; await api('/retry', { artworkId: button.dataset.retryArt }); await refresh(); }
       else if (button.dataset.favorite) {
         const artwork = snapshot.artworks.find(item => item.id === button.dataset.favorite);
@@ -1512,55 +2067,13 @@
       if (button.dataset.close === 'upload') previousFocus?.focus();
       if (button.dataset.product) void track('product_viewed');
     } catch (error) { button.disabled = false; toast(error.message); }
-  });
-  // Capture before the inline legacy listeners can splice or rewrite the cart.
-  document.addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (!button) return;
-    if (button.dataset.productView) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      pdpImageView = button.dataset.productView;
-      const gallery = button.closest('.gc-product-gallery');
-      const scene = gallery.querySelector('[data-product-scene]');
-      scene.dataset.productScene = button.dataset.productView;
-      const note = scene.querySelector('.gc-scene-note');
-      if (note) note.textContent = button.dataset.productView === 'room' ? 'Illustrative room visualization' : button.dataset.productView === 'frame' ? 'Illustrative frame detail' : (state.page === 'set' ? curatedProducts().every(product => curatedReady(curatedArtwork(product))) : curatedReady(currentArtwork(state.current?.id))) ? 'Your personalized artwork' : 'Example artwork';
-      gallery.querySelectorAll('[data-product-view]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-      return;
-    }
-    if (button.dataset.size || button.dataset.frame) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      const setVariants = state.page === 'set' ? setOptionVariants(setQuantity) : null;
-      if (button.dataset.size && (setVariants ? setVariants.some(variant => sizeLabel(variant) === button.dataset.size) : configuredSizes().includes(button.dataset.size))) {
-        state.size = button.dataset.size; void track('size_selected');
-        if (setVariants) {
-          const validFrames = setVariants.filter(variant => sizeLabel(variant) === state.size);
-          if (!validFrames.some(variant => variant.frame === state.frame) && validFrames.length) state.frame = validFrames[0].frame;
-        }
-      }
-      if (button.dataset.frame && (setVariants ? setVariants.some(variant => sizeLabel(variant) === state.size && variant.frame === button.dataset.frame) : configuredFrames().includes(button.dataset.frame))) {
-        state.frame = button.dataset.frame; void track('frame_selected');
-      }
-      render();
-      [...document.querySelectorAll(button.dataset.size ? '[data-size]' : '[data-frame]')].find(element => button.dataset.size ? element.dataset.size === state.size : element.dataset.frame === state.frame)?.focus({ preventScroll: true });
-      return;
-    }
-    if (button.id === 'bag' || button.id === 'backBag') void track('cart_viewed');
-    if (button.hasAttribute('data-cart-refresh')) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      void (ready ? (pendingOperations.some(operation => operation.uncertain) ? flushCart() : refreshCart()) : refresh(true)).catch(error => toast(error.message));
-      return;
-    }
-    if (!button.hasAttribute('data-qty') && !button.hasAttribute('data-remove')) return;
-    event.preventDefault(); event.stopImmediatePropagation();
-    const [index, delta] = (button.dataset.qty || button.dataset.remove).split(',').map(Number);
-    const item = state.cart[index];
-    if (!item || item.id.startsWith('pending-') || ownershipPending || pendingOperations.some(operation => operation.uncertain)) return;
-    const operation = button.hasAttribute('data-remove') ? { type: 'remove', itemId: item.id } : { type: 'update', itemId: item.id, item: {}, delta };
-    if (operation.type === 'update' && (!item.available || !verifiedVariant(variantFor(item.size, item.frame)) || item.qty + delta < 1 || item.qty + delta > 99)) return;
-    void enqueue(operation).catch(error => toast(error.message));
   }, true);
   document.addEventListener('change', event => {
+    const digital = event.target.closest('[data-product-digital]');
+    if (digital && state.page === 'detail' && state.current?.id) {
+      digitalSelections.set(state.current.id, digital.checked === true);
+      return;
+    }
     const select = event.target.closest('[data-cart-field], [data-cart-configuration]');
     if (!select) return;
     event.preventDefault(); event.stopImmediatePropagation();
@@ -1581,6 +2094,7 @@
     if (event.target.id === 'checkoutForm') { event.preventDefault(); event.stopImmediatePropagation(); void window.goodcompanyStripe?.startCheckout(store); }
   }, true);
   document.addEventListener('change', async event => {
+    if (!ARTWORK_SETS_ENABLED && event.target.matches('[data-set-artwork], #setQuantity, #allSetPets')) return;
     if (['setQuantity', 'setSize', 'setFrame', 'allSetPets'].includes(event.target.id)) {
       if (addBusy) return;
       if (event.target.id === 'setQuantity') setQuantity = Number(event.target.value) === 3 ? 3 : 2;
@@ -1615,11 +2129,12 @@
       render(); return;
     }
     if (event.target.id === 'artworkVersion') {
+      if (!ARTWORK_MANAGEMENT_ENABLED) return;
       const artwork = snapshot.artworks.find(item => item.id === event.target.value && item.pet_photo_id === currentPhoto()?.id && item.design_id === state.current?.id && item.generation_status === 'ready');
       selectArtwork(artwork); render(); return;
     }
     if (event.target.id !== 'galleryPet') return;
-    try { await api('/active-pet', { petId: event.target.value }, 'PUT'); state.pet = petView(event.target.value); render(); }
+    try { await api('/active-pet', { petId: event.target.value }, 'PUT'); photoSelectionCleared = false; state.pet = petView(event.target.value); render(); }
     catch (error) { toast(error.message); }
   });
   document.addEventListener('keydown', event => {
@@ -1635,17 +2150,21 @@
   const nav = document.querySelector('header nav');
   const shopButtons = nav?.querySelectorAll('[data-shop]');
   if (shopButtons?.length) { shopButtons[0].textContent = 'Shop artwork'; shopButtons[1]?.remove(); }
-  nav?.insertAdjacentHTML('beforeend', '<button class="navhide" data-gallery-sets>Gallery sets</button>');
-  document.querySelector('.right')?.insertAdjacentHTML('afterbegin', '<button data-gallery aria-label="My Gallery" title="My Gallery"><i data-lucide="images" aria-hidden="true"></i><span>My Gallery</span></button>');
+  if (ARTWORK_MANAGEMENT_ENABLED || ARTWORK_SETS_ENABLED) document.querySelector('.footer .footgrid > div:last-child')?.insertAdjacentHTML('beforeend', '<button data-gallery>My Gallery</button>');
+  document.querySelector('.footer [data-shop="Sketchbook"]')?.insertAdjacentHTML('afterend', '<button data-shop="Lifestyle">Lifestyle</button>');
+  document.querySelectorAll('.footer [data-shop="Oil"]').forEach(button => button.remove());
   window.lucide?.createIcons();
   try {
+    const savedDesignPhotos = JSON.parse(localStorage.getItem('goodcompany-design-photos') || '{}');
+    if (savedDesignPhotos && typeof savedDesignPhotos === 'object' && !Array.isArray(savedDesignPhotos)) designPhotoIds = savedDesignPhotos;
+    photoSelectionCleared = localStorage.getItem('goodcompany-photo-selection-cleared') === 'true';
     const saved = JSON.parse(localStorage.getItem(viewKey) || 'null');
     if (saved) {
-      if (['home','shop','detail','gallery','set'].includes(saved.page)) state.page = saved.page;
+      if (['home','shop','detail','gallery','set','create'].includes(saved.page)) state.page = saved.page;
       if (state.page === 'set') {
         curatedCategory = typeof saved.curatedCategory === 'string' ? saved.curatedCategory : '';
         const definition = curatedFormats.find(set => set.id === saved.pdpFormat && set.designIds.includes(saved.pdpAnchor));
-        if (definition) { pdpAnchor = saved.pdpAnchor; pdpFormat = definition.id; pdpImageKey = pdpAnchor; }
+        if (definition && ARTWORK_SETS_ENABLED) { pdpAnchor = saved.pdpAnchor; pdpFormat = definition.id; pdpImageKey = pdpAnchor; }
         curatedIds = Array.isArray(saved.curatedIds) ? saved.curatedIds.filter(id => typeof id === 'string').slice(0,3) : [];
         setQuantity = saved.curatedQuantity === 2 ? 2 : 3;
         if (!curatedCategory || curatedIds.length !== setQuantity) state.page = 'home';
@@ -1661,8 +2180,76 @@
       if (typeof saved.styleFilter === 'string') styleFilter = saved.styleFilter;
       if (typeof saved.themeFilter === 'string') themeFilter = saved.themeFilter;
     }
+    if (!ARTWORK_SETS_ENABLED && state.page === 'set') {
+      state.page = 'home'; pdpAnchor = ''; pdpFormat = ''; curatedCategory = ''; curatedIds = [];
+      setArtworkIds.clear(); builderOpen = false;
+    }
+    // Reset the old auto-restored Study selection once, including other test
+    // dogs. The earlier pug-only reset let another saved portrait replace it.
+    // New uploads and explicit gallery choices after this release still persist.
+    if (localStorage.getItem('goodcompany-study-example-v2') !== 'true') {
+      designPhotoIds['sketchbook-1'] = null;
+      delete selectedArtworkIds['sketchbook-1'];
+      localStorage.setItem('goodcompany-study-example-v2', 'true');
+    }
+    // Graphite drawings are historical versions, not previews of the new Ink
+    // medium. Start this release on its fixed example with a fresh upload tile.
+    if (localStorage.getItem('goodcompany-ink-wash-v1') !== 'true') {
+      designPhotoIds['sketchbook-0'] = null;
+      delete selectedArtworkIds['sketchbook-0'];
+      if (state.current?.id === 'sketchbook-0') state.pet = null;
+      localStorage.setItem('goodcompany-ink-wash-v1', 'true');
+    }
+    if (localStorage.getItem('goodcompany-rouge-v1') !== 'true') {
+      designPhotoIds['sketchbook-2'] = null;
+      delete selectedArtworkIds['sketchbook-2'];
+      if (state.current?.id === 'sketchbook-2') state.pet = null;
+      localStorage.setItem('goodcompany-rouge-v1', 'true');
+    }
+    if (localStorage.getItem('goodcompany-boop-v1') !== 'true') {
+      designPhotoIds['character-1'] = null;
+      delete selectedArtworkIds['character-1'];
+      if (state.current?.id === 'character-1') state.pet = null;
+      localStorage.setItem('goodcompany-boop-v1', 'true');
+    }
+    if (localStorage.getItem('goodcompany-martini-v1') !== 'true') {
+      designPhotoIds['oil-0'] = null;
+      delete selectedArtworkIds['oil-0'];
+      if (state.current?.id === 'oil-0') state.pet = null;
+      localStorage.setItem('goodcompany-martini-v1', 'true');
+    }
+    if (localStorage.getItem('goodcompany-belly-v1') !== 'true') {
+      designPhotoIds['character-0'] = null;
+      delete selectedArtworkIds['character-0'];
+      if (state.current?.id === 'character-0') state.pet = null;
+      localStorage.setItem('goodcompany-belly-v1', 'true');
+    }
+    if (localStorage.getItem('goodcompany-character-portrait-v1') !== 'true') {
+      designPhotoIds['oil-2'] = null;
+      delete selectedArtworkIds['oil-2'];
+      if (state.current?.id === 'oil-2') state.pet = null;
+      localStorage.setItem('goodcompany-character-portrait-v1', 'true');
+    }
   } catch {}
+  const navigationParams = new URLSearchParams(window.location.search);
+  const requestedProduct = products.find(product => product.id === navigationParams.get('product'));
+  const requestedCollection = navigationParams.get('collection');
+  if (requestedProduct) { state.page = 'detail'; state.current = requestedProduct; state.cat = requestedProduct.cat; }
+  else if (navigationParams.get('create') === 'artwork') state.page = 'create';
+  else if (cats.includes(requestedCollection) && !(state.page === 'detail' && state.current?.cat === requestedCollection)) {
+    state.page = 'shop'; state.cat = requestedCollection;
+  }
   store.render = render; store.renderCart = renderCart;
+  window.addEventListener('popstate', () => {
+    const params = new URLSearchParams(location.search);
+    const product = products.find(item => item.id === params.get('product'));
+    close('upload');
+    if (product) { state.page = 'detail'; state.current = product; state.cat = product.cat; }
+    else if (params.get('create') === 'artwork') state.page = 'create';
+    else if (cats.includes(params.get('collection'))) { state.page = 'shop'; state.cat = params.get('collection'); }
+    else state.page = 'home';
+    render(); window.scrollTo(0, 0);
+  });
   window.goodcompanyGallery = { flushCart, refreshCart, refresh, checkoutBody, track, claim, logout,
     ownerGeneration: () => ownershipGeneration,
     showOrder: html => { orderView = html; state.page = 'order'; close('cart'); render(); },
@@ -1671,13 +2258,21 @@
   state.cart = [];
   renderCart();
   document.documentElement.dataset.cartInitialized = 'true';
-  infoCopy.FAQ = ["What photo should I use? Use a clear, well-lit photo with one pet and a visible face. JPG, PNG, WebP, HEIC and HEIF are accepted up to 20 MB.",
-    'Can I preview the artwork? Save your pet photo once. Each preview is created only when you choose a design and request it.',
-    `What sizes are available? ${[...new Set([...Object.entries(sizePrices).map(([size]) => size), ...configuredSizes()])].filter(size => configuredSizes().includes(size)).join(', ')} inches. Purchasing opens only for supplier-verified sizes and frames; approved prices appear on the product and in your bag.`];
-  infoCopy['Shipping & returns'] = ['Shipping estimates appear in your bag only after the shipping policy is verified. Tax and the full shipping address are handled at Stripe Checkout.', 'Production estimates, materials and return terms are shown in the selected product specifications when supplied. Missing information is not a promise; check back before ordering.'];
+  infoCopy.FAQ = storefrontFaq().map(([question, answer]) => `${question} ${answer}`);
+  infoCopy['Shipping & returns'] = [shippingDeliveryCopy, `${shippingPolicyCopy()} We currently only ship within the contiguous United States.`, shippingReturnsCopy];
+  const shippingBanner = document.querySelector('.shipping-banner');
+  if (shippingBanner) {
+    const threshold = catalog().settings?.freeShippingThresholdCents;
+    shippingBanner.hidden = !centsValid(threshold);
+    if (!shippingBanner.hidden) shippingBanner.textContent = `Free shipping on orders of ${cartMoney(threshold).replace(/\.00$/, '')} or more`;
+  }
   infoCopy.Privacy = ['Your photos and artwork are stored in private storage. Temporary image links expire. Photos are sent securely to our image provider for validation and artwork creation; they are not included in analytics.',
     'A private browser cookie keeps your gallery available without an account. Clearing the cookie removes access to an unlinked guest gallery.'];
-  infoCopy['How it works'] = ['Choose an art design, upload your pet once, preview your selected artwork, and choose your frame and print size. Your gallery keeps previous pets and artwork so you can return to them.'];
+  infoCopy['How it works'] = ['Choose a design, upload your pet once, and preview your artwork. Then select your size and frame before placing your order. Your saved pet photo can be reused across designs.'];
+  infoCopy.About = ['companion piece turns your favorite pet photo into personalized artwork, framed and ready to hang. Choose a design you love, preview your pet’s artwork, and select a size and frame for your home.'];
+  // Render the requested public page now, not after the remote gallery read.
+  // `ready` remains false until restoration; cart and checkout safeguards stay on.
+  render();
   bootstrap = refresh(true);
   window.goodcompanyGallery.ready = bootstrap;
   void bootstrap.then(() => { if (ready) return window.goodcompanyStripe?.handleCheckoutReturn(store); });
@@ -1714,13 +2309,45 @@
   window.addEventListener('pageshow', syncCart);
   // Signed image URLs expire. Each semantic image gets at most one recovery
   // per owner, even if the refreshed URL is also broken or changes every read.
+  document.addEventListener('load', event => {
+    const image = event.target;
+    if (image instanceof HTMLImageElement && image.isConnected && image.hasAttribute('data-generated-preview')) {
+      image.closest('.generated-artwork-image')?.classList.add('is-loaded');
+    }
+  }, true);
   document.addEventListener('error', event => {
     const image = event.target;
-    if (!(image instanceof HTMLImageElement) || !ready || imageRefreshBusy || !/^https?:/.test(image.src)) return;
-    const key = image.closest('[data-artwork-id]')?.dataset.artworkId || image.closest('[data-cart-item]')?.dataset.cartItem || (image.closest('#app') ? image.alt : null);
+    if (!(image instanceof HTMLImageElement) || !image.isConnected) return;
+    // Public covers do not need a gallery/API refresh. Retry their actual
+    // request (including failures before gallery initialization) with a fresh
+    // cache key, instead of leaving a cached failed response in an empty mat.
+    const coverUrl = new URL(image.src, location.href);
+    if (image.closest('#app .stage') && coverUrl.origin === location.origin && coverUrl.pathname.startsWith('/artwork/')) {
+      const key = coverUrl.pathname;
+      const attempts = Number(coverUrl.searchParams.get('gc-image-retry')) || 0;
+      if (attempts < 2) {
+        const nextAttempt = Math.max(attempts + 1, coverImageRetries.get(key) || 0);
+        coverImageRetries.set(key, nextAttempt);
+        coverUrl.searchParams.set('gc-image-retry', String(nextAttempt));
+        image.src = coverUrl.href;
+      }
+      return;
+    }
+    if (image instanceof HTMLImageElement && image.hasAttribute('data-generated-preview')) {
+      const holder = image.closest('.generated-artwork-image');
+      holder?.classList.remove('is-loaded');
+      const message = holder?.querySelector('.generated-image-status');
+      if (message) message.textContent = 'Your artwork is saved. Reloading the preview…';
+    }
+    if (!(image instanceof HTMLImageElement) || !ready || !/^https?:/.test(image.src)) return;
+    const key = image.closest('.generated-artwork-image')?.dataset.previewKey || image.closest('[data-artwork-id]')?.dataset.artworkId || image.closest('[data-cart-item]')?.dataset.cartItem || (image.closest('#app') ? image.alt : null);
     if (!key || imageRefreshes.has(key)) return;
     imageRefreshes.set(key, true); imageRefreshBusy = true;
-    void (image.closest('[data-cart-item]') ? refreshCart() : refresh()).finally(() => { imageRefreshBusy = false; }).catch(() => {});
+    void (image.closest('[data-cart-item]') ? refreshCart() : refresh()).finally(() => {
+      imageRefreshBusy = false;
+      const message = image.closest('.generated-artwork-image')?.querySelector('.generated-image-status');
+      if (message && !image.naturalWidth) message.textContent = 'Your artwork is saved. Preview unavailable—refresh to try again.';
+    }).catch(() => {});
   }, true);
   setInterval(syncCart, 120_000);
   setInterval(() => {

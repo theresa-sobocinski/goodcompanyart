@@ -17,16 +17,22 @@ test('supplier migration: durable hints, leases, tracking, history, isolation an
     const claim=async()=> (await one("select supplier_claim_status('fixture',false,1) data")).data;
     const [job]=await claim();assert.equal((await claim()).length,0);
     const key=createHash('sha256').update('fixture-package').digest('hex');
-    const snapshot={status:'Shipped',productionStatus:'Production Complete',shippingStatus:'In Transit',shipments:[{key,carrier:'USPS',trackingNumber:'fixture',trackingUrl:'https://tools.usps.com/fixture'}]};
+    const secondKey=createHash('sha256').update('fixture-second-package').digest('hex');
+    const snapshot={status:'Shipped',productionStatus:'Production Complete',shippingStatus:'In Transit',shipments:[
+      {key,carrier:'USPS',trackingNumber:'fixture',trackingUrl:'https://tools.usps.com/fixture'},
+      {key:secondKey,carrier:'UPS',trackingNumber:'fixture-second',trackingUrl:'https://www.ups.com/fixture'},
+    ]};
     const finish=(token,value)=>pg.query("select supplier_finish_status($1,$2,'fixture',false,clock_timestamp(),$3,false)",[order,token,JSON.stringify(value)]);
     await assert.rejects(finish(randomUUID(),snapshot),/lease_lost/);
     await receive('event-during-poll');await finish(job.token,snapshot);
     assert.equal((await one('select status from shipments')).status,'shipped');assert.equal((await one('select supplier_status from print_fulfillments')).supplier_status,'Shipped');
+    assert.equal((await one('select count(*)::int n from shipments')).n,2,'Both packages persist independently');
     assert.equal((await one('select count(*)::int n from supplier_status_history')).n,1);
     const [again]=await claim();assert.ok(again,'Webhook arriving during poll schedules another read');await finish(again.token,{...snapshot,status:'Delivered',shippingStatus:'Delivered',shipments:[]});
     assert.equal((await one('select status from shipments')).status,'delivered');
     await pg.exec('update supplier_order_progress set next_poll_at=now()');const [late]=await claim();await finish(late.token,snapshot);
-    assert.equal((await one('select supplier_status from print_fulfillments')).supplier_status,'Delivered');assert.equal((await one('select count(*)::int n from shipments')).n,1);
+    assert.equal((await one('select supplier_status from print_fulfillments')).supplier_status,'Delivered');assert.equal((await one('select count(*)::int n from shipments')).n,2);
+    assert.equal((await one("select count(*)::int n from shipments where status='delivered'")).n,2,'Omitted packages retain delivery and are not duplicated on replay');
     await pg.exec('update supplier_order_progress set next_poll_at=now()');const [rebound]=await claim();
     await pg.query('update print_fulfillments set supplier_order_id=$1 where order_id=$2',[randomUUID(),order]);
     await assert.rejects(finish(rebound.token,snapshot),/binding_mismatch/);

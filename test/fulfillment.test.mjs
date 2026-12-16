@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { printGeometry, visibleArea } from '../print-spec.mjs';
+import { PRINT_SPEC, printGeometry, visibleArea } from '../print-spec.mjs';
 import { loadPrintProfile, renderPrintFile, validatePrintFile } from '../print-renderer.mjs';
 import { ArteloError, createArteloClient } from '../artelo.mjs';
 import { printAdminUser } from '../print-admin.mjs';
@@ -50,6 +50,9 @@ test('all three PDFs contain exact trim, bleed, ICC, and a 300 PPI raster', asyn
         assert.ok(converted.some((channel, index) => Math.abs(channel - input[index]) > 5), 'RGB pixels were converted');
         await assert.rejects(validatePrintFile(result.bytes, '12 × 16', profile), /incorrect image dimensions/);
         await assert.rejects(validatePrintFile(result.bytes, size, profile, 100), /file size/);
+        for (const limit of [null, NaN, Infinity, 0, -1, 1.5, '750000000']) {
+          await assert.rejects(validatePrintFile(result.bytes, size, profile, limit), /size limit/);
+        }
         await assert.rejects(validatePrintFile(result.bytes.subarray(0, -10), size, profile), /flattening validation/);
       }
     }
@@ -61,6 +64,49 @@ test('all three PDFs contain exact trim, bleed, ICC, and a 300 PPI raster', asyn
       mat_opening_height_inches: 14 }), { width: 10, height: 14, safeWidth: 10, safeHeight: 14 });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('installed genuine Adobe RGB conversion preserves landmark composition and validates all PDF sizes',
+  { skip: process.platform !== 'darwin' }, async () => {
+    const profile = await loadPrintProfile();
+    const width = 1152, height = 1536;
+    // Synthetic landmarks only: no customer artwork, generative editing or network.
+    const source = await sharp(Buffer.from(`<svg width="${width}" height="${height}">
+      <rect width="${width}" height="${height}" fill="#be832a"/>
+      <rect x="0" y="0" width="576" height="768" fill="#e04f42"/>
+      <rect x="576" y="0" width="576" height="768" fill="#3cbe72"/>
+      <rect x="0" y="768" width="576" height="768" fill="#4069dc"/>
+      </svg>`)).withIccProfile('srgb').png().toBuffer();
+    const sourcePixels = await sharp(source).removeAlpha().raw().toBuffer();
+    for (const size of Object.keys(globalThis.goodcompanyPrintSizes)) {
+      const result = await renderPrintFile(source, size, profile);
+      assert.equal(result.effectivePpi, 300);
+      assert.equal(result.sourceWidth, width);
+      assert.equal(result.sourceHeight, height);
+      assert.equal(result.sourcePpi, width / result.geometry.width);
+      assert.equal(result.upscaleMethod, 'lanczos3');
+      assert.deepEqual(result.qualityFlags, ['low_native_detail']);
+      assert.ok(result.fileSize < PRINT_SPEC.maxBytes);
+      await validatePrintFile(result.bytes, size, profile);
+      const start = result.bytes.indexOf(Buffer.from([0xff, 0xd8, 0xff]));
+      const jpeg = result.bytes.subarray(start);
+      const meta = await sharp(jpeg).metadata();
+      assert.equal(meta.density, 300);
+      assert.ok(meta.icc.equals(profile.bytes));
+      // Convert back to source sRGB to compare appearance, not raw Adobe RGB numbers.
+      const roundtrip = await sharp(jpeg).withIccProfile('srgb').raw().toBuffer();
+      for (const [x, y] of [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]) {
+        const input = (Math.floor(height * y) * width + Math.floor(width * x)) * 3;
+        const output = ((result.geometry.top + Math.floor(result.geometry.trimHeight * y)) * result.width +
+          result.geometry.left + Math.floor(result.geometry.trimWidth * x)) * 3;
+        for (let channel = 0; channel < 3; channel++) assert.ok(
+          Math.abs(roundtrip[output + channel] - sourcePixels[input + channel]) <= 4, 'landmark appearance/composition retained');
+      }
+    }
+    const g = printGeometry('12 × 16');
+    assert.deepEqual(visibleArea(g, { frame_lip_inches: 0.125 }),
+      { width: 11.75, height: 15.75, safeWidth: 11.5, safeHeight: 15.5 });
+    // The lip here is a test assumption, not manufacturer evidence.
+  });
 
 test('Artelo reconciles ambiguous failed creates by exact external order ID', async () => {
   const calls = [];

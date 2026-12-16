@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Goodcompany · Orders</title>
+<title>companion piece · Orders</title>
 <style>
   :root{color-scheme:light;--ink:#26362d;--muted:#68736b;--line:#dce3d9;--paper:#f5f6ef;--accent:#356048}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif}[hidden]{display:none!important}
   .admin-auth{max-width:1200px;margin:0 auto;padding:14px 28px}.admin-auth.is-signed-in{display:flex;justify-content:flex-end;align-items:center;gap:16px}.admin-auth p{margin:0;color:var(--muted);font-size:13px}.admin-auth:not(.is-signed-in){margin:20px auto;background:white;border:1px solid var(--line);border-radius:16px}.admin-auth form{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin-top:16px}.admin-auth label{display:grid;gap:5px}.admin-auth button,.admin-auth input{font:inherit;padding:9px 14px;border:1px solid var(--line);border-radius:8px}.admin-auth button{color:var(--accent);background:white;cursor:pointer}
@@ -36,7 +36,7 @@
 <script src="/commerce-admin.js" defer></script>
 </head>
 <body>
-<header class="orders-header"><div class="orders-header-inner"><a class="orders-brand" href="/admin">goodcompany<span>Business dashboard</span></a><nav aria-label="Administration"><a href="/admin">Overview</a><a href="/admin/orders" aria-current="page">Orders</a><a href="/admin/print">Artwork</a><a href="/admin#costs">Costs & profitability</a><a href="/admin#settings">Tools</a><a href="/">Storefront ↗</a></nav></div></header>
+<header class="orders-header"><div class="orders-header-inner"><a class="orders-brand" href="/admin">companion piece<span>Business dashboard</span></a><nav aria-label="Administration"><a href="/admin">Overview</a><a href="/admin/orders" aria-current="page">Orders</a><a href="/admin/print">Artwork</a><a href="/admin#costs">Costs & profitability</a><a href="/admin#settings">Tools</a><a href="/">Storefront ↗</a></nav></div></header>
 <main class="commerce-admin" id="commerce-admin">
   <div class="heading-row"><div><p class="eyebrow">Your customer orders</p><h1>Orders</h1><p class="note">Track purchases, review held orders, and manage fulfillment or refunds.</p></div><a href="/admin">← Business overview</a></div>
   <div class="toolbar"><button type="button" class="secondary" id="commerce-sample">View sample order</button><button type="button" class="secondary" id="commerce-exit-sample" hidden>Exit sample preview</button><label class="sample-stage" id="commerce-sample-stage-wrap" hidden>Preview stage<select id="commerce-sample-stage"><option value="production">In production</option><option value="shipped" selected>Shipped</option><option value="delivered">Delivered</option><option value="review">Needs artwork review</option></select></label></div>

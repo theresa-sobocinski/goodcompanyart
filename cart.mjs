@@ -146,7 +146,17 @@ export async function expireCartCheckout(db, session, orderId, checkoutId) {
 /** Split remainder cents into at most two prices per snapshot line. Never apply
  * a second Stripe coupon: SQL has already allocated all bundle discounts.
  */
-export function stripeLineItems(order) {
+export function checkoutProductDisplay(item, catalog = {}, sandbox = false) {
+  const designKey = item.productId || item.designId;
+  const design = Object.hasOwn(catalog.designNames || {}, designKey) ? catalog.designNames[designKey] : 'Personalized pet artwork';
+  const frame = Object.hasOwn(catalog.frameLabels || {}, item.frame) ? catalog.frameLabels[item.frame] : 'Selected frame';
+  return {
+    name: `${design} — framed pet artwork`,
+    description: `${item.size} inch print · ${frame} frame${item.digitalAddon ? ' · Digital copy included' : ''}.${sandbox ? ' Test payment only; no print order or fulfillment.' : ''}`,
+  };
+}
+
+export function stripeLineItems(order, catalog = {}) {
   if (order.currency !== 'usd' || !Array.isArray(order.items) || !order.items.length) throw new PhotoError('Invalid checkout snapshot.', 400, 'invalid_cart');
   const lines = order.items.flatMap(item => {
     if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99 ||
@@ -159,7 +169,7 @@ export function stripeLineItems(order) {
       price_data: {
         currency: order.currency, unit_amount: unitAmount,
         product_data: {
-          name: `${item.petName || 'Pet artwork'} — ${item.size}, ${item.frame}${item.digitalAddon ? ' + digital' : ''}`,
+          ...checkoutProductDisplay(item, catalog),
           metadata: { cart_item_id: item.id, artwork_version_id: item.artworkVersionId },
         },
       },

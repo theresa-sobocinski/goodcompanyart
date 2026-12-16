@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { db, checked } from './gallery.mjs';
 import { PRINT_SPEC, printGeometry, visibleArea } from './print-spec.mjs';
 import { loadPrintProfile, renderPrintFile, sha256, validatePrintFile } from './print-renderer.mjs';
-import { ArteloError, arteloDesign, createArteloClient } from './artelo.mjs';
+import { ArteloError, arteloDesign, createArteloClient, validateArteloProcessedDimensions } from './artelo.mjs';
+import { arteloMappingMatches, arteloProductInfo } from './artelo-manufacturing.mjs';
 import { assertSupabaseEnvironment, integrationAllowed } from './environment.mjs';
 import { supplierTrackingConfiguration } from './supplier-lifecycle.mjs';
 
@@ -36,6 +37,32 @@ async function patchLease(table, key, id, token, changes) {
   return Boolean(checked(result));
 }
 
+async function supplierMapping(item, variant) {
+  return item.supplierProductId ? checked(await query('artelo_variant_mappings', 'product_variant_id', variant.id)
+    .eq('supplier_product_id', item.supplierProductId).maybeSingle()) : null;
+}
+
+function verifiedSupplierMapping(mapping, geometry, item) {
+  const verifiedAt = Date.parse(mapping?.verified_at);
+  const lastVerifiedAt = Date.parse(mapping?.last_verified_at);
+  const verifiedUntil = Date.parse(mapping?.verified_until);
+  const currentTime = Date.now();
+  gate(mapping?.verification_status === 'verified' &&
+    Number.isFinite(verifiedAt) && Number.isFinite(lastVerifiedAt) && Number.isFinite(verifiedUntil) &&
+    verifiedAt <= lastVerifiedAt && lastVerifiedAt <= currentTime && verifiedUntil > currentTime &&
+    mapping.product_info?.orientation === 'Vertical' &&
+    Number(mapping.print_canvas_width_inches) === geometry.width &&
+    Number(mapping.print_canvas_height_inches) === geometry.height, 'supplier_mapping_unverified');
+  // Never reinterpret approval of the old matted/no-pin configuration as MVP approval.
+  gate(arteloMappingMatches(mapping, item.size, item.frame), 'supplier_configuration_mismatch');
+  // Standard frame profile width is not its overlap. Require measured/reviewed
+  // overlap in an approved mapping rather than silently treating missing as zero.
+  gate(mapping.frame_lip_inches != null && Number.isFinite(Number(mapping.frame_lip_inches)) &&
+    Number(mapping.frame_lip_inches) >= 0, 'supplier_overlap_unverified');
+  const visible = visibleArea(geometry, mapping);
+  gate(visible.width > 0 && visible.height > 0 && visible.safeWidth > 0 && visible.safeHeight > 0, 'supplier_opening_invalid');
+}
+
 async function getLine(order, job) {
   const item = order.items.find(item => item.id === job.order_item_id);
   const version = await one('artwork_versions', 'id', job.artwork_version_id);
@@ -43,13 +70,15 @@ async function getLine(order, job) {
   gate(item?.artworkVersionId === version.id && item?.artworkId === version.artwork_id &&
     item.masterStoragePath === version.master_storage_path && item.previewStoragePath === version.preview_storage_path &&
     item.variantId === variant.id && item.size === variant.size && item.frame === variant.frame, 'purchased_configuration_mismatch');
+  gate(typeof version.master_storage_path === 'string' && version.master_storage_path.length > 0 &&
+    ![version.preview_storage_path, version.thumbnail_storage_path].includes(version.master_storage_path),
+    'production_master_is_preview');
   const g = printGeometry(item.size);
   gate(Number(item.printWidthInches) === g.width && Number(item.printHeightInches) === g.height &&
     item.aspectRatio === PRINT_SPEC.aspectRatio && item.orientation === PRINT_SPEC.orientation &&
     variant.target_ppi === g.targetPpi && Number(variant.bleed_inches) === g.bleed &&
     Number(variant.safe_margin_inches) === g.safeMargin, 'purchased_geometry_mismatch');
-  const mapping = item.supplierProductId ? checked(await query('artelo_variant_mappings', 'product_variant_id', variant.id)
-    .eq('supplier_product_id', item.supplierProductId).maybeSingle()) : null;
+  const mapping = await supplierMapping(item, variant);
   return { item, version, variant, g, mapping };
 }
 
@@ -64,7 +93,7 @@ async function verifiedPrint(file, line, profile) {
   const pdf = await asset(file.storage_path);
   gate(sha256(pdf) === file.content_hash && pdf.length === Number(file.file_size_bytes), 'print_file_checksum_mismatch');
   try {
-    const actual = await validatePrintFile(pdf, line.item.size, profile, line.mapping?.max_file_bytes);
+    const actual = await validatePrintFile(pdf, line.item.size, profile, supplierFileLimit(line.mapping));
     gate(actual.effectivePpi >= line.g.targetPpi, 'print_resolution_mismatch');
   } catch {
     throw new Hold('print_file_validation_failed');
@@ -90,7 +119,7 @@ async function prepare(job, profile) {
     catch { throw new Hold('master_or_print_validation_failed'); }
     gate(print.sourceWidth === version.width_px && print.sourceHeight === version.height_px, 'master_dimensions_mismatch');
     gate(print.effectivePpi >= g.targetPpi, 'print_resolution_mismatch');
-    gate(!mapping || print.fileSize <= Number(mapping.max_file_bytes), 'supplier_file_size_exceeded');
+    gate(print.fileSize <= supplierFileLimit(mapping), 'supplier_file_size_exceeded');
     const storagePath = `${version.artwork_id}/${version.id}/print-ready/${g.width}x${g.height}/${key}-${print.hash}.pdf`;
     const upload = await bucket().upload(storagePath, print.bytes, { contentType: PRINT_SPEC.mimeType, upsert: false });
     if (upload.error) {
@@ -139,13 +168,24 @@ async function runJob(job, profile) {
     { ...changes, lease_token: null, lease_until: null });
 }
 
+function supplierFileLimit(mapping) {
+  const limit = mapping?.max_file_bytes == null ? PRINT_SPEC.maxBytes : Number(mapping.max_file_bytes);
+  gate(Number.isSafeInteger(limit) && limit > 0, 'supplier_file_limit_invalid');
+  return Math.min(limit, PRINT_SPEC.maxBytes);
+}
+
 async function supplierImage(client, file, integration) {
   const identity = { print_file_id: file.id, supplier_integration: integration };
   const scope = query => query.eq('print_file_id', file.id).eq('supplier_integration', integration);
   const records = () => db.from('print_supplier_uploads');
   checked(await records().upsert(identity, { onConflict: 'print_file_id,supplier_integration', ignoreDuplicates: true }));
   const upload = checked(await scope(records().select('*')).single());
-  if (upload.supplier_artwork_id) return client.uploadStatus(upload.supplier_artwork_id);
+  const status = async id => {
+    const result = await client.uploadStatus(id);
+    gate(result.status !== 'Success' || result.id === id, 'supplier_upload_identity_mismatch');
+    return result;
+  };
+  if (upload.supplier_artwork_id) return status(upload.supplier_artwork_id);
   if (upload.started_at) {
     gate(Date.now() - Date.parse(upload.started_at) < 120_000, 'supplier_upload_requires_reconciliation');
     return { status: 'Pending' };
@@ -169,7 +209,9 @@ async function supplierImage(client, file, integration) {
   const saved = checked(await scope(records().update({ supplier_artwork_id: result.id }))
     .eq('started_at', started).is('supplier_artwork_id', null).select('print_file_id').maybeSingle());
   if (saved) checked(await db.from('print_files').update({ supplier_artwork_id: result.id }).eq('id', file.id));
-  return saved ? result : { status: 'Pending' };
+  // Creation returns only an ID/status, not processed dimensions or file type.
+  // Read the authoritative upload even if creation reports immediate success.
+  return saved ? status(result.id) : { status: 'Pending' };
 }
 
 async function submitFulfillment(row, client, profile, integration) {
@@ -181,30 +223,37 @@ async function submitFulfillment(row, client, profile, integration) {
     row.shipping_address?.name && row.shipping_address?.city && row.shipping_address?.state &&
     row.shipping_address?.country === 'US', 'verified_shipping_address_missing');
   const jobs = checked(await query('print_preparation_jobs', 'order_id', order.id));
-  gate(jobs.length > 0 && jobs.length === order.items.length, 'order_line_count_mismatch');
+  gate(jobs.length > 0 && jobs.length === order.items.length &&
+    new Set(jobs.map(job => job.order_item_id)).size === jobs.length, 'order_line_count_mismatch');
   const items = [];
   // Validate every line before exposing a file or creating a supplier order.
   const lines = [];
   for (const job of jobs) {
     gate(job.status === 'ready' && job.print_file_id, 'print_review_incomplete');
     const line = await getLine(order, job);
-    gate(line.mapping && line.mapping.product_info.orientation === 'Vertical' &&
-      Number(line.mapping.print_canvas_width_inches) === line.g.width &&
-      Number(line.mapping.print_canvas_height_inches) === line.g.height, 'supplier_mapping_unverified');
-    const visible = visibleArea(line.g, line.mapping);
-    gate(visible.width > 0 && visible.height > 0, 'supplier_opening_invalid');
+    verifiedSupplierMapping(line.mapping, line.g, line.item);
     const file = await one('print_files', 'id', job.print_file_id);
     await verifiedPrint(file, line, profile);
     lines.push({ job, line, file });
   }
-  for (const { job, line: { item, mapping, g }, file } of lines) {
+  for (const { job, line: { item, variant, g }, file } of lines) {
+    // Verification can expire or be revoked after checkout or print review.
+    const mapping = await supplierMapping(item, variant);
+    verifiedSupplierMapping(mapping, g, item);
     const upload = await supplierImage(client, file, integration);
     if (upload.status === 'Pending') return null;
     gate(upload.status === 'Success' && upload.id, 'supplier_rejected_print');
+    gate(upload.fileType === 'PDF' && upload.size === Number(file.file_size_bytes), 'supplier_upload_file_mismatch');
+    try { validateArteloProcessedDimensions(upload, g); }
+    catch { throw new Hold('supplier_processed_dimensions_failed'); }
     checked(await db.from('print_preparation_jobs').update({ supplier_artwork_id: upload.id }).eq('id', job.id));
     items.push({ orderItemId: job.order_item_id, quantity: item.quantity,
       unitPrice: item.linePayableCents / item.quantity / 100,
-      productInfo: { ...mapping.product_info, designs: [arteloDesign(upload.id, g)] } });
+      productInfo: arteloProductInfo(item.size, item.frame, [arteloDesign(upload.id, g)]) });
+  }
+  // Upload processing may have taken time. Re-read all approvals before manufacturing.
+  for (const { line: { item, variant, g } } of lines) {
+    verifiedSupplierMapping(await supplierMapping(item, variant), g, item);
   }
   const fresh = await one('print_fulfillments', 'order_id', order.id);
   gate(!fresh.manual_hold && fresh.lease_token === row.lease_token && Date.parse(fresh.lease_until) > Date.now(), 'fulfillment_claim_lost');

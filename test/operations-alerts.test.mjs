@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
+import sharp from 'sharp';
 import { executeArtworkJob } from '../gallery-worker.mjs';
 import { buildCommunication, sendCommunication } from '../customer-communications.mjs';
 import { runOperationsWorkerCli, runCommunicationsWorkerOnce } from '../operations-worker.mjs';
@@ -208,24 +209,39 @@ test('runtime settlement stamps appEnvironment for zero-cost failure and overrid
     });
     assert.equal(calls[0].name, 'settle_gallery_cost'); assert.equal(calls[0].args.billed_cost, 0);
     assert.deepEqual(calls[0].args.usage._goodcompany_environment, { version: 1, environment: 'preview' });
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
-    const photoQuery = { update() { return photoQuery; }, eq() { return photoQuery; },
+    const png = await sharp({ create: { width: 12, height: 16, channels: 3, background: '#aabbcc' } }).png().toBuffer();
+    const updates = [];
+    let generated = 0;
+    const photoQuery = { update(values) { updates.push(values); return photoQuery; }, eq() { return photoQuery; },
       select() { return photoQuery; }, single() { return photoQuery; },
       then(resolve) { return Promise.resolve({ data: { processed_storage_path: 'fixture' } }).then(resolve); } };
     await executeArtworkJob({ id: randomUUID(), session_id: randomUUID(), pet_photo_id: randomUUID(), template_id: 'fixture',
       design_id: 'oil-0', generation_model: 'fixture', generation_parameters: {
+        design_id: 'oil-0',
         base_prompt: 'Fixture', design_prompt: 'Fixture', composition: 'portrait', palette: 'warm', positioning: 'center',
         background: 'plain', negative_constraints: 'text', target_ratio: '3:4', reference_paths: ['fixture.png'],
         model: 'fixture', quality: 'high', size: '1024x1536',
       } }, { client: { from: () => photoQuery,
         storage: { from: () => ({ download: async () => ({ data: new Blob([png]) }) }) },
         rpc: async (name, args) => { calls.push({ name, args }); return { data: null }; } }, record: async () => {},
-        generate: async () => ({ bytes: Buffer.from('invalid-image-after-settlement'), cost: 0.12, costBasis: 'token-rate-estimate',
-          usage: provenance('production') }),
+        generate: async (bytes, design, model, template, references) => {
+          generated++;
+          assert.deepEqual(bytes, png);
+          assert.equal(design, template.design_id);
+          assert.equal(model, template.model);
+          assert.deepEqual(references, [{ bytes: png, mime: 'image/png', format: 'png' }]);
+          return { bytes: Buffer.from('invalid-image-after-settlement'), cost: 0.12, costBasis: 'token-rate-estimate',
+            usage: provenance('production') };
+        },
     });
+    assert.equal(generated, 1);
     assert.equal(calls.length, 2);
+    assert.equal(calls[1].name, 'settle_gallery_cost');
     assert.equal(calls[1].args.billed_cost, 0.12);
     assert.deepEqual(calls[1].args.usage._goodcompany_environment, { version: 1, environment: 'preview' });
+    assert.equal(updates.at(-1).generation_status, 'failed');
+    assert.equal(updates.at(-1).error_code, 'asset_processing_failed');
+    assert.equal(updates.at(-1).retry_safe, false);
   } finally {
     for (const [key, value] of Object.entries(original)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }

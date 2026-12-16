@@ -1,16 +1,21 @@
 node_modules/
 .local/
+.DS_Store
 
 .next/
 .vercel/
 *.tsbuildinfo
 next-env.d.ts
 
+supabase/.temp/
+.vercel
+.env*
+
 .projects/cache
 .projects/vault
+.projects/state.local.json
 .projects/state.test.json
 .projects/state.local.test.json
-supabase/.temp/
 .env
 .env.*
 !.env.example

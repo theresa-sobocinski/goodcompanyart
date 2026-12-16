@@ -1,3 +1,11 @@
+# Transactional email
+
+Resend + React Email setup, durable delivery, secure artwork access, local
+previews and environment requirements are documented in
+[Transactional emails](docs/transactional-emails.md). Email remains disabled until
+the sender, explicit test recipient, webhook and worker are configured. Live
+fulfillment is not enabled by email configuration.
+
 # Phase 5 growth and operations
 
 The Next.js `/admin` shell now includes Supabase sign-in, cached business finance,
@@ -46,7 +54,7 @@ back to `false` and restart to restore the normal artwork/supplier purchase gate
 
 See [the Phase 3 implementation report](docs/phase-3-report.md) for the new commerce migration, verified local test results, approval-controlled pricing/shipping, protected order operations, and remaining launch blockers. Production payments and manufacturing must remain disabled until separately verified and authorized.
 
-# Goodcompany Art
+# companion piece
 
 Interactive storefront for personalized framed pet art.
 
@@ -62,6 +70,10 @@ retained behind a server-only compatibility layer; this is not a storefront rede
 - Regression suites: `npm test`, `npm run test:browser` (legacy adapter),
   `npm run test:next` (build first).
 - Direct Supabase instructions: [docs/supabase-setup.md](docs/supabase-setup.md).
+- Database/security/retention audit and restoration runbook:
+    [docs/database-supabase-audit.md](docs/database-supabase-audit.md).
+    Owner-approved interim retention, manual monitoring and verified local recovery:
+    [docs/database-operations-runbook.md](docs/database-operations-runbook.md).
 - Status and implementation report: [docs/phase-1-report.md](docs/phase-1-report.md).
 - Personalization implementation, limits, tests and launch blockers:
     [docs/phase-2-report.md](docs/phase-2-report.md).
@@ -145,7 +157,7 @@ The additional analytics events are `add_to_cart`, `remove_from_cart`, `cart_res
 
 ## Jobs And Cost Controls
 
-`npm start` runs Next.js and does not start background workers. Run `npm run worker` separately in a supervised, persistent process. Jobs survive browser navigation/refresh and are stored in Postgres. Atomic claims enforce global concurrency across worker processes. The legacy Node server may explicitly opt into local workers, but untracked serverless background promises are not used.
+`npm start` runs Next.js and does not start background workers. Run `npm run worker` separately in a supervised, persistent process. This command loads local configuration and watches imported worker modules, restarting when generation code changes so an old process cannot keep rejecting newly approved templates. After updating an existing installation, stop any worker launched with the old command before starting this one. Jobs survive browser navigation/refresh and are stored in Postgres. Atomic claims enforce global concurrency across worker processes. The legacy Node server may explicitly opt into local workers, but untracked serverless background promises are not used.
 
 Homepage/collection uploads queue three approved featured styles; product uploads prioritize the selected design as one of those three. Other designs require an explicit free preview request. Size/frame changes never call generation. Immutable templates store each prompt/model/settings version and approved references; no generic or invented template activates personalization. Matching artwork is cached and new regenerations preserve all earlier versions. See the Phase 2 report for exact server-side settings and approval requirements.
 

@@ -815,6 +815,28 @@ test('commerce: eleven migrations, durable service-only checkout and settlement'
       assert.equal((await one(pg, 'select refunded_cents from payments where order_id=$1', [pending.order.id])).refunded_cents, 100);
       assert.equal((await one(pg, 'select count(*)::int n from refunds where order_id=$1', [pending.order.id])).n, 2);
     });
+    await t.test('duplicate refund event streams count once, terminal success wins and hash conflicts fail closed', async () => {
+      const pending = await checkout(pg);
+      assert.equal((await event(pg, 'checkout.session.completed', pending.envelope)).result.ok, true);
+      const refund = { refundId: 're_audit_duplicate', paymentIntentId: pending.envelope.paymentIntentId,
+        amountCents: 100, currency: 'usd', status: 'succeeded', createdAt: '2026-12-06T02:00:00Z' };
+      // Independent charge-wide and refund-specific deliveries are queued
+      // together. PGlite serializes execution; this is not a multi-process PG race test.
+      const events = await Promise.all(['charge.refunded', 'refund.updated'].map(kind => receive(pg, kind, refund)));
+      const results = await Promise.all(events.map(e => processEvent(pg, e.id)));
+      assert.ok(results.every(result => result.ok));
+      assert.equal((await one(pg, 'select count(*)::int n from refunds where order_id=$1', [pending.order.id])).n, 1);
+      assert.equal((await one(pg, 'select refunded_cents from payments where order_id=$1', [pending.order.id])).refunded_cents, 100);
+      assert.equal((await one(pg, "select count(*)::int n from analytics_events where session_id=$1 and event_name='refund'", [pending.s])).n, 1);
+      for (const status of ['failed', 'pending']) {
+        assert.equal((await event(pg, 'refund.updated', { ...refund, status, createdAt: '2026-12-06T01:00:00Z' })).result.ok, true);
+        assert.equal((await one(pg, "select status from refunds where external_id='re_audit_duplicate'")).status, 'succeeded');
+      }
+      await assert.rejects(receive(pg, 'refund.updated', { ...refund, amountCents: 101 }, events[1].external), /webhook_hash_conflict/);
+      assert.equal((await one(pg, 'select refunded_cents from payments where order_id=$1', [pending.order.id])).refunded_cents, 100);
+      assert.equal((await event(pg, 'refund.updated', { ...refund, refundId: 're_audit_excess', amountCents: pending.envelope.totalCents })).result.ok, false);
+      assert.equal((await one(pg, 'select count(*)::int n from refunds where order_id=$1', [pending.order.id])).n, 1);
+    });
     await t.test('disputes hold settlement, won restores refund-derived state, lost never regresses', async () => {
       const dispute = { disputeId: 'dp_fixture', paymentIntentId: paid.envelope.paymentIntentId, currency: 'usd', amountCents: 100, status: 'needs_response' };
       assert.equal((await event(pg, 'charge.dispute.created', dispute)).result.ok, true);

@@ -66,7 +66,7 @@ export function verifyArteloWebhook(raw,headers,secret) {
   if (!eventId) throw new PhotoError('Supplier event ID is required.',400);
   let event; try { event = JSON.parse(raw.toString('utf8')); } catch { throw new PhotoError('Invalid supplier event.',400); }
   if (!uuid.test(event?.orderId) || !statuses.has(event?.status)) throw new PhotoError('Invalid supplier event.',400);
-  // The webhook's orderId is Artelo's ID, NOT Goodcompany's order reference.
+  // The webhook's orderId is Artelo's ID, NOT companion piece's order reference.
   return {eventId,supplierOrderId:event.orderId,status:event.status,hash:createHash('sha256').update(raw).digest('hex')};
 }
 export async function handleArteloWebhook(request,response,url,{client,env=process.env,readBody,sendJson}) {

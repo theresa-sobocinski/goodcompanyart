@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import sharp from 'sharp';
 import { fileTypeFromBuffer } from 'file-type';
 import { db, checked, track } from './gallery.mjs';
 import { providerReady, validatePet, validationDecision, generatePetArtwork } from './artwork-provider.mjs';
@@ -72,6 +73,14 @@ async function referencesFor(template, client) {
     if (!type || !['image/png', 'image/jpeg', 'image/webp'].includes(type.mime)) {
       throw new PhotoError('Invalid approved reference format.', 415, 'reference_invalid');
     }
+    try {
+      const image = sharp(bytes, { failOn: 'warning', limitInputPixels: 64_000_000 });
+      const metadata = await image.metadata();
+      if (!metadata.width || !metadata.height || (metadata.pages ?? 1) !== 1) throw new Error();
+      await image.resize(1, 1).toBuffer();
+      const hash = template.reference_hashes?.[references.length];
+      if (hash && createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error();
+    } catch { throw new PhotoError('Approved reference could not be verified.', 415, 'reference_invalid'); }
     references.push({ bytes, mime: type.mime, format: type.ext });
   }
   return references;
@@ -90,6 +99,9 @@ export async function executeArtworkJob(artwork, { client = db, record = track, 
     if (!artwork.template_id) throw new PhotoError('Approved artwork instructions are required.', 503, 'template_unavailable');
     const template = artwork.generation_parameters;
     templatePrompt(template); // Preflight before any possibly billable request.
+    if (template.model !== artwork.generation_model || template.design_id !== artwork.design_id) {
+      throw new PhotoError('Approved generation identity does not match.', 503, 'template_unavailable');
+    }
     const references = await referencesFor(template, client);
     const photo = checked(await client.from('pet_photos').select('*').eq('id', artwork.pet_photo_id).single());
     const bytes = await download(photo, client);
@@ -102,7 +114,7 @@ export async function executeArtworkJob(artwork, { client = db, record = track, 
       .eq('id', artwork.id).eq('generation_status', 'running'));
     await settle(artwork.id, { ...result, usage: { ...result.usage,
       cost_basis: result.costBasis || 'token-rate-estimate' } }, client);
-    const assets = await prepareArtwork(result.bytes);
+    const assets = await prepareArtwork(result.bytes, { background: template.normalization_background });
     const versionId = randomUUID();
     const base = `${artwork.id}/${versionId}`;
     const paths = { master: `${base}/master.png`, originalGenerated: `${base}/generated`,
@@ -120,17 +132,19 @@ export async function executeArtworkJob(artwork, { client = db, record = track, 
     await event(record, artwork, 'generation_completed', { design_id: artwork.design_id, template_id: artwork.template_id });
   } catch (error) {
     // Only an explicit rejection proves that an attempted request was not billed.
-    const rejected = providerStarted && !providerCompleted && [400, 401, 403, 422, 429].includes(error.status);
+    const rejected = providerStarted && !providerCompleted && [400, 401, 403, 404, 422, 429].includes(error.status);
+    const rateLimited = rejected && error.status === 429 && !['insufficient_quota', 'billing_hard_limit_reached'].includes(error.code);
     const permanentPreflight = ['template_unavailable', 'reference_invalid'].includes(error.code);
-    let retrySafe = !providerCompleted && ((!providerStarted && !permanentPreflight) || (rejected && error.status === 429));
+    let retrySafe = !providerCompleted && ((!providerStarted && !permanentPreflight) || rateLimited);
     let errorCode = providerCompleted ? 'asset_processing_failed'
       : !providerStarted ? (permanentPreflight ? error.code : 'generation_preflight_failed')
-        : rejected ? (error.status === 429 ? 'provider_rate_limited' : 'provider_rejected') : 'provider_charge_unknown';
+        : rejected ? (rateLimited ? 'provider_rate_limited' : 'provider_rejected') : 'provider_charge_unknown';
     if (!providerStarted || rejected) {
       try { await settle(artwork.id, { cost: 0, usage: {} }, client); }
       catch { retrySafe = false; errorCode = 'provider_charge_unknown'; }
     }
     checked(await client.from('artworks').update({ generation_status: 'failed', retry_safe: retrySafe,
+      ...(!providerCompleted && typeof error.requestID === 'string' ? { provider_request_id: error.requestID.slice(0, 200) } : {}),
       error_code: errorCode,
       error_message: retrySafe
         ? "We couldn't create this preview. Your photo is saved; a safe retry will be scheduled."

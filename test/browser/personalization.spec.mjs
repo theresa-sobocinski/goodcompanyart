@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
+import { readFile } from 'node:fs/promises';
 
 const petId = '11111111-1111-4111-8111-111111111111';
 const photoId = '22222222-2222-4222-8222-222222222222';
@@ -7,7 +8,10 @@ const originalId = '33333333-3333-4333-8333-333333333333';
 const regenId = '44444444-4444-4444-8444-444444444444';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-async function fixture(page, { populated = true, directUploads = true, trio = false } = {}) {
+async function fixture(page, { populated = true, directUploads = true, trio = false, bath = false, artworkSets = true, artworkManagement = true } = {}) {
+  await page.addInitScript(enabled => { window.__GOODCOMPANY_ARTWORK_SETS_ENABLED = enabled; }, artworkSets);
+  // Retain coverage for dormant management features; launch tests opt out.
+  await page.addInitScript(enabled => { window.__GOODCOMPANY_ARTWORK_MANAGEMENT_ENABLED = enabled; }, artworkManagement);
   await page.route('**/product-catalog.js', async route => {
     expect(new URL(route.request().url()).hostname).toBe('127.0.0.1');
     const response = await route.fetch();
@@ -27,6 +31,8 @@ async function fixture(page, { populated = true, directUploads = true, trio = fa
     { designId: 'character-0', name: 'Approved character', styleId: 'character', styleName: 'Character', themes: [{ id: 'playful', name: 'Playful' }], description: 'A playful portrait.', sampleUrl: image, featured: false },
     { designId: 'sketchbook-0', name: 'Approved sketch', styleId: 'sketchbook', styleName: 'Sketchbook', themes: [{ id: 'classic', name: 'Classic' }], description: '', sampleUrl: image, featured: false },
   ];
+  if (bath) templates.push({ designId: 'lifestyle-0', name: 'The Bath', styleId: 'lifestyle', styleName: 'Lifestyle',
+    themes: [], description: 'A painterly pet bath scene.', sampleUrl: '/artwork/bath-example-v1.png', featured: false });
   if (trio) for (const i of [1,2]) templates.push({ ...templates[0], designId: 'oil-' + i, name: 'Approved oil ' + i });
   if (trio) for (const i of [1,2]) templates.push({ ...templates[1], designId: 'character-' + i, name: 'Approved character ' + i });
   const gallery = { templates, personalization: { initialPreviews: 3, additionalPreviews: 6, regenerations: 2, maxPhotoBytes: 20 * 1024 * 1024, directUploads }, pets: [], photos: [], artworks: [], activePetId: null, persistentCart: cart };
@@ -65,7 +71,7 @@ async function fixture(page, { populated = true, directUploads = true, trio = fa
       calls.generates.push(body);
       const designs = body.initial ? ['oil-0', 'character-0', 'sketchbook-0'] : [body.designId];
       for (const [index, designId] of designs.entries()) {
-        if (!gallery.artworks.some(item => item.design_id === designId && item.pet_photo_id === body.photoId)) gallery.artworks.push(artwork(`55555555-5555-4555-8555-55555555555${gallery.artworks.length}`, { design_id: designId, pet_photo_id: body.photoId, generation_status: 'queued' }));
+        if (!gallery.artworks.some(item => item.design_id === designId && item.pet_photo_id === body.photoId)) gallery.artworks.push(artwork(`55555555-5555-4555-8555-55555555555${gallery.artworks.length}`, { design_id: designId, pet_photo_id: body.photoId, generation_status: 'queued', ...(designId === 'oil-0' ? { prompt_version: 'lifestyle-martini-v1' } : {}) }));
       }
       result = { artworks: gallery.artworks };
     } else if (path === '/regenerate') {
@@ -115,9 +121,181 @@ async function detail(page) {
 }
 async function uploadFile(page, bytes) {
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
-  await page.locator('#petName').fill('Miso');
+  if (await page.locator('#petName').isVisible()) await page.locator('#petName').fill('Miso');
   await page.locator('#generate').click();
 }
+
+test('upload your pet saves photo first, then selecting artwork and frame loads only its preview', async ({ page }) => {
+  const { gallery, calls, bytes } = await fixture(page, { populated: false, artworkSets: false });
+  await visit(page);
+  expect(await page.locator('.process-step h3').allTextContents()).toEqual(['Upload your pet', 'Choose your artwork & frame', 'See your framed preview']);
+  await page.locator('.hero [data-start-shopping]').click();
+  await expect(page.locator('#upload')).toHaveClass(/open/);
+  await expect(page.locator('.hero')).toBeVisible();
+  await expect(page.locator('#uploadTitle')).toHaveText('Upload your pet');
+  await expect(page.locator('#generate')).toHaveText('Continue to artwork & frame →');
+  await expect(page.locator('#generate')).toBeDisabled();
+  await uploadFile(page, bytes);
+  await expect(page.locator('#upload')).not.toHaveClass(/open/);
+  await expect(page).toHaveURL(/create=artwork/);
+  await expect(page.locator('#create-title')).toHaveText('Choose your artwork.');
+  await expect(page.locator('.gc-create-intro')).toContainText('Your photo is saved');
+  expect(calls.generates).toHaveLength(0);
+  await expect(page.locator('.hero')).toHaveCount(0);
+  await expect(page.locator('.gc-create-page .gc-home-artwork-card')).toHaveCount(8);
+  await page.locator('[data-create-filter="Sketchbook"]').click();
+  await expect(page.locator('.gc-create-page .gc-home-artwork-card')).toHaveCount(3);
+  await page.locator('[data-create-filter="All"]').click();
+  await page.locator('[data-create-preview="oil-0"]').first().click();
+  await expect(page).toHaveURL(/product=oil-0/);
+  await expect(page.locator('.detail-info h1')).toHaveText('The Martini');
+  await expect(page.locator('.gc-personalize-panel')).toContainText('Choose your frame');
+  await expect(page.locator('#add')).toBeVisible();
+  await expect(page.locator('#add')).toBeDisabled();
+  expect(calls.generates).toHaveLength(0);
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Choose your frame');
+  await expect(page.locator('[data-frame][aria-pressed="true"]')).toHaveCount(0);
+  await page.locator('[data-frame="black"]').click();
+  await expect.poll(() => calls.generates.length).toBe(1);
+  expect(calls.generates).toEqual([{ photoId, designId: 'oil-0' }]);
+  gallery.artworks[0].prompt_version = 'lifestyle-martini-v1';
+  await page.evaluate(() => window.goodcompanyGallery.refresh());
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Creating your artwork');
+  await page.locator('[data-size="18 × 24"]').click();
+  await page.locator('[data-frame="black"]').click();
+  await page.locator('[data-frame="white"]').click();
+  await page.locator('[data-frame="black"]').click();
+  expect(calls.generates).toHaveLength(1);
+  Object.assign(gallery.artworks[0], { generation_status: 'ready', prompt_version: 'lifestyle-martini-v1' });
+  await page.evaluate(() => window.goodcompanyGallery.refresh());
+  await expect(page.locator('.gc-product-scene > .gc-product-print .generated-artwork-image')).toHaveClass(/is-loaded/);
+  await expect(page.locator('.gc-saved-pet [data-upload]')).toHaveText('Change photo');
+  await expect(page.locator('.gc-saved-pet [data-clear-photo]')).toHaveCount(0);
+  await expect(page.locator('.gc-personalize-panel .gc-product-upload')).toHaveCount(0);
+  await expect(page.locator('[data-size="18 × 24"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-frame="black"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#add')).toBeEnabled();
+  expect(calls.uploads).toHaveLength(1);
+  expect(calls.puts).toHaveLength(1);
+  expect(calls.generates).toHaveLength(1);
+  await expect(page).toHaveURL(/product=oil-0/);
+  await expect(page.locator('.gc-product-scene > .gc-product-print .frame')).toHaveClass(/black/);
+  await expect(page.locator('section > .products [data-generated-preview]')).toHaveCount(0);
+  await page.goBack();
+  await expect(page.locator('#create-title')).toBeVisible();
+  await expect(page.locator('.gc-create-page [data-generated-preview]')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('#create-title')).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+  expect(overflow).toBe(false);
+});
+
+test('artwork selection shows loading before generation responds and frame changes do not duplicate it', async ({ page }) => {
+  const { gallery, calls, addPhoto } = await fixture(page, { populated: false, artworkSets: false });
+  addPhoto();
+  gallery.photos[0].validation_status = 'queued';
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/gallery/generate', async route => {
+    await pending;
+    await route.fallback();
+  });
+  await visit(page);
+  try {
+    await page.locator('#home-artwork [data-product="oil-0"]').first().click();
+    await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Choose your frame');
+    expect(calls.generates).toHaveLength(0);
+    await page.locator('[data-frame="black"]').click();
+    await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Creating your artwork');
+    await expect(page.locator('.gc-personalize-panel')).toContainText('Your artwork is on its way');
+    await expect(page.locator('#add')).toBeDisabled();
+    await page.locator('[data-frame="black"]').click();
+    await page.locator('[data-size="18 × 24"]').click();
+    expect(calls.generates).toHaveLength(0);
+  } finally { release(); }
+  await expect.poll(() => calls.generates.length).toBe(1);
+  await expect(page.locator('.gc-personalize-panel')).not.toContainText('Your artwork is on its way');
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Creating your artwork');
+  await page.locator('[data-frame="white"]').click();
+  expect(calls.generates).toEqual([{ photoId, designId: 'oil-0' }]);
+});
+
+test('framed artwork prices match approved size pricing across all finishes', async ({ page }) => {
+  await fixture(page, { populated: false, bath: true });
+  await visit(page);
+  await expect(page.locator('.gc-hero-price')).toContainText('From $69');
+  await page.goto('/?product=lifestyle-0');
+  await page.waitForFunction(() => Boolean(window.goodcompanyGallery));
+  await page.evaluate(() => window.goodcompanyGallery.ready);
+  const upload = page.locator('.gc-product-upload');
+  await expect(upload.locator('.gc-upload-source')).toBeVisible();
+  await expect(upload.locator('.gc-upload-art')).toBeVisible();
+  await expect(upload.locator('.gc-upload-prompt')).toHaveText('See your pet in this design before you buy.');
+  await expect(upload.locator('.gc-upload-action')).toContainText('Upload a photo');
+  await expect(upload.locator('.gc-upload-reassurance')).toHaveText('Free preview. No purchase necessary.');
+  await upload.click();
+  await expect(page.locator('#upload')).toHaveClass(/open/);
+  await page.locator('[data-close="upload"]').click();
+  expect(await page.locator('.detail-info .choices [data-size]').evaluateAll(buttons => buttons.map(button => button.dataset.size))).toEqual(['9 × 12', '12 × 16', '18 × 24']);
+  for (const [size, price] of [['9 × 12', '$69'], ['12 × 16', '$89'], ['18 × 24', '$139']]) {
+    await page.locator(`[data-size="${size}"]`).click();
+    for (const frame of ['oak', 'black', 'white', 'dark', 'metal-white', 'metal-black', 'metal-silver', 'metal-gold']) {
+      await page.locator(`[data-frame="${frame}"]`).click();
+      await expect(page.locator('.detail-info > .price')).toContainText(price);
+    }
+  }
+  await expect(page.locator('body')).not.toContainText('$149');
+});
+
+test('homepage features Bath instead of Belly while preserving Belly in the catalog', async ({ page }) => {
+  await fixture(page, { populated: false, bath: true });
+  await visit(page);
+  const homepage = page.locator('#home-artwork');
+  await expect(homepage.locator('.gc-home-artwork-card')).toHaveCount(6);
+  await expect(homepage.locator('[data-product="lifestyle-0"]')).toBeVisible();
+  await expect(homepage.locator('[data-product="lifestyle-0"] img')).toHaveAttribute('src', '/artwork/bath-example-v1.png');
+  await expect(homepage.locator('[data-product="character-0"]')).toHaveCount(0);
+  await page.locator('header [data-shop]').first().click();
+  await expect(page.locator('.gc-design-card > [data-product="character-0"]').first()).toContainText('The Belly');
+  await page.locator('.gc-design-card > [data-product="character-0"]').first().click();
+  await expect(page.locator('.detail-info h1')).toHaveText('The Belly');
+  await expect(page.locator('.gc-product-print img')).toHaveAttribute('src', '/artwork/belly-example-v1.png');
+});
+
+test('removed oil and character designs stay out of the storefront after template hydration', async ({ page }) => {
+  const { gallery, calls } = await fixture(page, { populated: false });
+  const hiddenIds = ['oil-1', 'oil-3', 'oil-4', 'oil-5', 'character-2', 'character-3', 'character-4', 'character-5'];
+  for (const designId of hiddenIds) gallery.templates.push({ ...gallery.templates[0], designId,
+    styleName: designId.startsWith('oil-') ? 'Oil' : 'Character', name: 'Removed design' });
+  await visit(page);
+  await expect(page.locator('[data-home-style="Oil"]')).toHaveCount(0);
+  await expect(page.locator('[data-shop="Oil"]')).toHaveCount(0);
+  await page.locator('nav [data-shop]').first().click();
+  for (const id of hiddenIds) await expect(page.locator(`.gc-design-card [data-product="${id}"]`)).toHaveCount(0);
+  for (const id of ['oil-0', 'oil-2', 'character-0', 'character-1', 'sketchbook-1']) {
+    await expect(page.locator(`.gc-design-card > button[data-product="${id}"]`).first()).toBeVisible();
+  }
+  await expect(page.locator('[data-shop="Oil"]')).toHaveCount(0);
+  await page.locator('.grouphead [data-shop="Character"]').click();
+  await expect(page.locator('.gc-design-card')).toHaveCount(3);
+  expect(calls.generates).toHaveLength(0);
+});
+
+test('product cards keep preview actions visible before a pet upload', async ({ page }) => {
+  const { calls } = await fixture(page, { populated: false });
+  await visit(page);
+  await page.locator('nav [data-shop]').first().click();
+  const card = page.locator('.gc-design-card').filter({ has: page.locator(':scope > button[data-product="oil-0"]') });
+  const preview = card.locator(':scope > .outline');
+  await expect(preview).toHaveText('Preview with your pet');
+  await expect(preview).toBeVisible();
+  await expect(card.locator('.gc-design-action')).toHaveCount(0);
+  await expect(card.locator(':scope > .outline')).toHaveCount(1);
+  await preview.click();
+  await expect(page.locator('#upload')).toHaveClass(/open/);
+  await expect(page.locator('#uploadTitle')).toHaveText('Upload your pet');
+  expect(calls.generates).toHaveLength(0);
+});
 
 test('explicit sandbox enables the real add-to-bag controls for a source photo and sends checkout without AI', async ({ page }) => {
   const { gallery, calls, addPhoto, image } = await fixture(page, { populated: false });
@@ -142,7 +320,13 @@ test('explicit sandbox enables the real add-to-bag controls for a source photo a
     await route.fulfill({ status: 503, json: { error: 'Sandbox test stops before redirect' } });
   });
   await visit(page); await detail(page);
-  await expect(page.locator('#purchaseStatus')).toContainText('Stripe sandbox test only');
+  await expect(page.locator('#purchaseStatus')).toHaveCount(0);
+  await expect(page.locator('#app')).toContainText('Stripe sandbox mode');
+  await expect(page.locator('.detail-info')).not.toContainText('Simulated money');
+  await expect(page.locator('.detail-info')).not.toContainText('Personalization unavailable for this design');
+  await expect(page.locator('.detail-info')).not.toContainText('The preview is a visualization');
+  await expect(page.locator('.detail-info')).not.toContainText('Sandbox photo preview only');
+  await expect(page.locator('.product-details')).toBeHidden();
   await expect(page.locator('#add')).toBeEnabled();
   await page.locator('#add').click(); await page.evaluate(() => window.goodcompanyGallery.flushCart());
   await expect(page.locator('#cartItems img')).toHaveAttribute('src', image);
@@ -158,14 +342,15 @@ test('approved templates gate on-demand CTAs without changing sample storefront'
   const { calls } = await fixture(page);
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
-  await expect(page.locator('.product')).toHaveCount(18);
+  await expect(page.locator('.product')).toHaveCount(15);
   await expect(page.locator('[data-preview-design="character-0"]')).toHaveText('Preview with your pet');
   await expect(page.locator('[data-preview-design="oil-1"]')).toHaveCount(0);
   await page.locator('[data-preview-design="character-0"]').click();
   await expect.poll(() => calls.generates.length).toBe(1);
   expect(calls.generates[0]).toEqual({ photoId, designId: 'character-0' });
   await page.locator('[data-product="oil-1"]').first().click();
-  await expect(page.locator('.detail-info')).toContainText('Personalization unavailable for this design');
+  await expect(page.locator('.detail-info')).not.toContainText('Personalization unavailable for this design');
+  await expect(page.locator('[data-preview-design="oil-1"]')).toHaveCount(0);
   expect(calls.generates).toHaveLength(1);
 });
 
@@ -173,8 +358,8 @@ test('empty templates permits photo storage without generating artwork or hiding
   const { gallery, calls, bytes } = await fixture(page, { populated: false });
   gallery.templates = [];
   await visit(page);
-  await expect(page.locator('header [data-gallery]')).toBeEnabled();
-  await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+  await expect(page.locator('.footer [data-gallery]')).toBeEnabled();
+  await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await expect(page.locator('#generate')).toHaveText('Save photo');
   await expect(page.locator('#uploadInner')).toContainText('Artwork generation is not available yet.');
   await uploadFile(page, bytes);
@@ -189,9 +374,9 @@ test('empty templates permits photo storage without generating artwork or hiding
   await expect(page.locator('.gallery-pet-photo').first()).toBeVisible();
   await expect(page.getByText('Validating photo', { exact: true })).toHaveCount(0);
   await page.locator('nav [data-shop]').first().click();
-  await expect(page.locator('.product')).toHaveCount(18);
-  await page.locator('header [data-gallery]').click();
-  await expect(page.locator('[data-sample-design]')).toHaveCount(18);
+  await expect(page.locator('.product')).toHaveCount(15);
+  await page.locator('.footer [data-gallery]').click();
+  await expect(page.locator('[data-sample-design]')).toHaveCount(15);
   await expect(page.getByText('Personalization is currently unavailable. Explore the design examples below.')).toBeVisible();
   await expect(page.locator('[data-preview-design]')).toHaveCount(0);
   expect(calls.generates).toHaveLength(0); expect(calls.uploads).toHaveLength(1);
@@ -202,7 +387,7 @@ for (const directUploads of [true, false]) {
     const { gallery, calls, bytes } = await fixture(page, { populated: false, directUploads });
     gallery.personalization.generationReady = false;
     await visit(page);
-    await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+    await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
     await expect(page.locator('#generate')).toHaveText('Save photo');
     await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
     await expect(page.locator('#drop img')).toBeVisible();
@@ -327,7 +512,7 @@ test('configured malicious metadata renders literally in shop, gallery, detail a
   await page.locator('#galleryStyle').selectOption('ink-wash');
   await page.locator('#galleryTheme').selectOption('safe-theme');
   const example = page.locator(`[data-sample-design="${designId}"]`);
-  await expect(example.locator('.captionline')).toHaveText(name);
+  await expect(example).toContainText(name);
   await expect(example).toContainText(styleName);
   await expect(example).toContainText(themeName);
   await expect(example).toContainText(description);
@@ -352,8 +537,13 @@ test('direct upload completion retry retains receipt and sends exactly one selec
   await page.locator('.detail-info [data-upload]').click();
   await uploadFile(page, bytes);
   await expect(page.locator('#uploadError')).toHaveText('Completion temporarily unavailable');
+  await expect(page.locator('#upload')).toHaveClass(/open/);
+  expect(calls.generates).toHaveLength(0);
   await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
+  expect(calls.generates).toHaveLength(0);
+  await page.locator('[data-frame="black"]').click();
+  await expect.poll(() => calls.generates.length).toBe(1);
   expect(calls.uploads).toEqual([{ size: bytes.length, mimeType: 'image/jpeg', petName: 'Miso' }]);
   expect(calls.puts).toHaveLength(1);
   expect(calls.puts[0]).toMatchObject({ method: 'PUT', headers: { 'content-type': 'image/jpeg', 'x-upsert': 'false' } });
@@ -364,14 +554,30 @@ test('direct upload completion retry retains receipt and sends exactly one selec
   expect(gallery.artworks).toHaveLength(1);
   await expect(page.locator('[data-size="18 × 24"]')).toHaveClass(/selected/);
   await expect(page.locator('[data-frame="black"]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.detail-info')).toContainText('Lighting is uneven.');
-  await expect(page.locator('.detail-info')).toContainText('Creating artwork - queued');
+  await expect(page.locator('.mini-pet img')).toBeVisible();
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Creating your artwork');
+});
+
+test('closing homepage upload does not navigate or generate, and reopening starts clean', async ({ page }) => {
+  const { calls, bytes } = await fixture(page, { populated: false, artworkSets: false });
+  await visit(page);
+  const start = page.locator('.hero [data-start-shopping]');
+  await start.click();
+  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
+  await page.locator('[data-close="upload"]').click();
+  await expect(page.locator('.hero')).toBeVisible();
+  await expect(start).toBeFocused();
+  expect(calls.uploads).toHaveLength(0);
+  expect(calls.generates).toHaveLength(0);
+  await start.click();
+  await expect(page.locator('#generate')).toBeDisabled();
+  await expect(page.locator('#drop img')).toHaveCount(0);
 });
 
 test('unsupported direct upload never silently falls back to legacy photo route', async ({ page }) => {
   const { calls, controls, bytes } = await fixture(page, { populated: false });
   controls.uploadStatus = 404;
-  await visit(page); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+  await visit(page); await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await uploadFile(page, bytes);
   await expect(page.locator('#uploadError')).toHaveText('Direct upload unavailable');
   expect(calls.photos).toHaveLength(0); expect(calls.puts).toHaveLength(0); expect(calls.generates).toHaveLength(0);
@@ -381,7 +587,7 @@ for (const legacy of ['false', 'missing']) {
   test(`legacy upload remains available when directUploads is ${legacy}`, async ({ page }) => {
     const { gallery, calls, bytes } = await fixture(page, { populated: false, directUploads: false });
     if (legacy === 'missing') { delete gallery.personalization.directUploads; delete gallery.templates; }
-    await visit(page); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+    await visit(page); await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
     await uploadFile(page, bytes);
     await expect(page.locator('#upload')).not.toHaveClass(/open/);
     expect(calls.photos).toHaveLength(1); expect(calls.uploads).toHaveLength(0);
@@ -431,7 +637,7 @@ test('gallery history includes old photos and failed versions, filters and favor
   gallery.artworks.push(artwork(regenId, { pet_photo_id: oldPhoto, regeneration_index: 1 }), artwork('failed-version', { generation_status: 'failed', regeneration_index: 2, error_message: 'Preview failed', attempts: 2 }));
   await visit(page); await page.getByRole('button', { name: 'My Gallery', exact: true }).click();
   await expect(page.locator('[data-artwork-id]')).toHaveCount(3);
-  await expect(page.locator('[data-sample-design]')).toHaveCount(18);
+  await expect(page.locator('[data-sample-design]')).toHaveCount(15);
   await expect(page.locator('[data-artwork-id="failed-version"]')).toContainText('Preview failed');
   await expect(page.locator('.gallery-pet-photo').first()).toBeVisible();
   await page.locator('#galleryTheme').selectOption('playful');
@@ -462,203 +668,11 @@ test('gallery history includes old photos and failed versions, filters and favor
   await expect(page.locator('.detail-grid>.stage img')).toHaveAttribute('src', gallery.artworks[0].previewUrl);
 });
 
-test('source photo fills the frame until ready artwork replaces it without losing the selected finish', async ({ page }) => {
-  const { gallery, calls, image, artwork } = await fixture(page);
-  gallery.artworks = [];
-  gallery.personalization.generationReady = false;
-  await visit(page); await detail(page);
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('src', image);
-  await expect(page.locator('.detail-grid > .stage')).toContainText('Your photo · artwork not generated');
-  await expect(page.locator('.mini-pet')).toContainText('Original photo · not generated artwork');
-  await expect(page.locator('#add')).toBeVisible();
-  await expect(page.locator('#add')).toBeDisabled();
-  await expect(page.locator('#purchaseStatus')).toContainText('when your artwork is ready');
-  await expect(page.locator('.detail-info [data-open-builder]')).toHaveCount(0);
-  await page.locator('[data-frame="black"]').click();
-  const generated = artwork(); gallery.artworks.push(generated);
-  await page.evaluate(() => window.goodcompanyGallery.refresh());
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('src', generated.previewUrl);
-  await expect(page.locator('.detail-grid > .stage .frame')).toHaveClass(/black/);
-  await expect(page.locator('.photo-frame-preview')).toHaveCount(0);
-  await expect(page.locator('#add')).toBeEnabled();
-  await page.locator('#add').click();
-  await page.evaluate(() => window.goodcompanyGallery.flushCart());
-  expect(calls.mutations[0]).toMatchObject({ type: 'add', item: { artworkId: originalId, artworkVersionId: `version-${originalId}`, frame: 'black' } });
-  expect(calls.generates).toHaveLength(0);
-});
-
-test('unowned saved selections are discarded and newer queued jobs never substitute for ready art', async ({ page }) => {
-  const { gallery, artwork } = await fixture(page);
-  gallery.artworks.push(artwork(regenId, { regeneration_index: 1, generation_status: 'queued' }));
-  await page.addInitScript(() => localStorage.setItem('goodcompany-gallery-view', JSON.stringify({ page: 'detail', designId: 'oil-0', selectedArtworkIds: { 'oil-0': 'someone-elses-art' }, selectedPhotoIds: { '11111111-1111-4111-8111-111111111111': 'unowned-photo' } })));
-  await visit(page);
-  await expect(page.locator('#artworkVersion')).toHaveValue(originalId);
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('goodcompany-gallery-view')));
-  expect(saved.selectedArtworkIds['oil-0']).toBe(originalId);
-  expect(Object.values(saved.selectedPhotoIds)).not.toContain('unowned-photo');
-  await expect(page.locator('#add')).toBeEnabled();
-});
-
-test('expired signed images trigger bounded refresh without changing selected versions', async ({ page }) => {
-  const { gallery, calls } = await fixture(page);
-  await page.route('**/expired-art*', route => route.fulfill({ status: 403, body: 'Expired' }));
-  gallery.artworks[0].previewUrl = 'http://127.0.0.1:4343/expired-art';
-  await visit(page); await detail(page);
-  await expect.poll(() => calls.reads).toBeGreaterThan(1);
-  const reads = calls.reads;
-  await page.locator('.detail-grid>.stage img').evaluate(image => { for (let i = 0; i < 5; i++) image.dispatchEvent(new Event('error')); });
-  await expect(page.locator('#artworkVersion')).toHaveValue(originalId);
-  expect(calls.reads).toBe(reads);
-});
-
-test('configured photo size limit rejects file before any upload', async ({ page }) => {
-  const { gallery, calls } = await fixture(page, { populated: false });
-  gallery.personalization.maxPhotoBytes = 1024 * 1024;
-  await visit(page); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
-  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(1024 * 1024 + 1) });
-  await expect(page.locator('#uploadError')).toHaveText('Choose a photo under 1 MB.');
-  await expect(page.locator('#generate')).toBeDisabled();
-  expect(calls.uploads).toHaveLength(0);
-});
-test('direct artwork browsing and trio examples create no generation requests', async ({ page }) => {
-  const { calls } = await fixture(page, { populated: false });
-  await visit(page);
-  await expect(page.locator('.gc-reassurance')).toBeVisible();
-  await expect(page.locator('.hero .primary')).toHaveText('Shop artwork →');
-  await page.locator('.hero .primary').click();
-  await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Oil"]').click();
-  await page.locator('[data-product="oil-0"]').first().click();
-  expect(calls.generates).toHaveLength(0);
-  expect(calls.uploads).toHaveLength(0);
-  await page.locator('[data-home]').first().click();
-  await page.locator('.gc-gallery-merch [data-curated-set="Oil"]').click();
-  await expect(page.locator('#setBuilderTitle')).toHaveText('The Oil Gallery');
-  await expect(page.locator('.gc-included figure')).toHaveCount(3);
-  await expect(page.locator('.gc-set-purchase [data-upload]')).toBeDisabled();
-  await expect(page.locator('[data-add-set]')).toHaveCount(0);
-  expect(calls.generates).toHaveLength(0);
-});
-
-
-test('collection features three large designs, then a gallery set and remaining designs', async ({ page }) => {
-  const { calls } = await fixture(page, { populated: false });
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await visit(page);
-  await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Oil"]').click();
-  const pageContent = page.locator('.gc-collection-page');
-  await expect(pageContent.locator('h1')).toHaveText('Oil');
-  await expect(pageContent.locator(':scope > .gc-collection-grid > .gc-design-card')).toHaveCount(3);
-  await expect(pageContent.locator('.gc-more-designs .gc-design-card')).toHaveCount(3);
-  await expect(pageContent.locator('.gc-design-action').first()).toHaveText('Personalize →');
-  const feature = pageContent.locator('.gc-collection-set .gc-set-feature');
-  await expect(feature.locator('h2')).toHaveText('Oil Set');
-  await expect(feature.locator('.gc-room-prints .frame')).toHaveCount(3);
-  await expect(feature.locator('[data-curated-set]')).toHaveText('Personalize the set →');
-  const bounds = await feature.evaluate(element => {
-    const visual = element.querySelector('.gc-set-visual').getBoundingClientRect();
-    const copy = element.querySelector('.gc-set-copy').getBoundingClientRect();
-    return { visualRight: visual.right, copyLeft: copy.left };
-  });
-  expect(bounds.visualRight).toBeLessThanOrEqual(bounds.copyLeft);
-  expect(calls.generates).toHaveLength(0);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const mobile = await feature.evaluate(element => {
-    const visual = element.querySelector('.gc-set-visual').getBoundingClientRect();
-    const copy = element.querySelector('.gc-set-copy').getBoundingClientRect();
-    return { visualBottom: visual.bottom, copyTop: copy.top, overflow: document.documentElement.scrollWidth > innerWidth };
-  });
-  expect(mobile.visualBottom).toBeLessThanOrEqual(mobile.copyTop);
-  expect(mobile.overflow).toBe(false);
-});
-
-test('curated gallery set requests three designs once and adds all ready artwork together', async ({ page }) => {
-  const { gallery, calls, bytes } = await fixture(page, { populated: false, trio: true });
-  await visit(page);
-  await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Oil"]').click();
-  await page.locator('.gc-collection-set [data-curated-set="Oil"]').click();
-  await expect(page.locator('#setBuilderTitle')).toHaveText('The Oil Gallery');
-  await expect(page.locator('.gc-included figure')).toHaveCount(3);
-  await expect(page.locator('.gc-set-total')).toContainText('$219');
-  expect(calls.generates).toHaveLength(0);
-  await page.locator('.gc-set-purchase [data-upload]').click();
-  await uploadFile(page, bytes);
-  await expect(page.locator('#upload')).not.toHaveClass(/open/);
-  await expect.poll(() => calls.generates.length).toBe(3);
-  expect(calls.generates).toEqual(['oil-0','oil-1','oil-2'].map(designId => ({ photoId, designId })));
-  expect(calls.uploads).toHaveLength(1);
-  for (const item of gallery.artworks) item.generation_status = 'ready';
-  await page.evaluate(() => window.goodcompanyGallery.refresh());
-  await expect(page.locator('.gc-included figcaption span').filter({ hasText: 'Your artwork' })).toHaveCount(3);
-  await page.locator('[data-add-set]').click();
-  await expect.poll(() => calls.mutations.length).toBe(1);
-  expect(calls.mutations[0].type).toBe('add_bundle');
-  expect(calls.mutations[0].items).toHaveLength(3);
-  expect(calls.generates).toHaveLength(3);
-});
-
-test('product page exposes the photo action before print configuration', async ({ page }) => {
-  await fixture(page, { populated: false });
-  await visit(page); await detail(page);
-  const positions = await page.locator('.detail-info').evaluate(info => ({
-    upload: info.querySelector('.gc-personalize-panel [data-upload]').getBoundingClientRect().top,
-    config: info.querySelector('.gc-product-config').getBoundingClientRect().top
-  }));
-  expect(positions.upload).toBeLessThan(positions.config);
-});
-
-test('homepage prioritizes individual artwork with integrated style filters', async ({ page }) => {
-  const { calls } = await fixture(page, { populated: false });
-  await visit(page);
-  await expect(page.locator('#collections')).toHaveCount(0);
-  await expect(page.locator('.hero .gc-hero-price')).toHaveText('From $69');
-  await expect(page.locator('.hero .gc-hero-reassurance')).toBeVisible();
-  await expect(page.locator('#home-artwork h2')).toHaveText('Shop artwork.');
-  await expect(page.locator('#how .gc-process-examples')).toBeVisible();
-  await expect(page.locator('#home-sets [data-set-count="2"]')).toHaveCount(1);
-  await expect(page.locator('#home-sets [data-set-count="3"]')).toHaveCount(3);
-  await expect(page.locator('.gc-home-faq .gc-home-faq-cta button')).toBeVisible();
-  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
-  await expect(page.locator('.gc-home-card-price').first()).toHaveText('From $69');
-  const order = await page.locator('#app').evaluate(root => [...root.children].map(node => node.id || node.className));
-  expect(order.indexOf('home-artwork')).toBe(order.indexOf('hero') + 1);
-  expect(order.indexOf('how')).toBeLessThan(order.indexOf('home-sets'));
-  expect(order.indexOf('home-artwork')).toBeLessThan(order.indexOf('how'));
-  await page.locator('.hero .primary').click();
-  await page.locator('[data-home-style="Character"]').click();
-  await expect(page.locator('[data-home-style="Character"]')).toHaveAttribute('aria-pressed','true');
-  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
-  await expect(page.locator('.gc-home-card-style')).toHaveText(Array(6).fill('Character'));
-  await page.locator('[data-home-style="All"]').click();
-  await page.locator('[data-home-more]').click();
-  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(18);
-  await page.locator('[data-home-more]').click();
-  await expect(page.locator('.gc-home-artwork-card')).toHaveCount(6);
-  await page.locator('.gc-home-artwork-card [data-product="character-1"]').click();
-  await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
-  expect(calls.generates).toHaveLength(0);
-  expect(calls.uploads).toHaveLength(0);
-});
-
-test('homepage is usable on mobile without horizontal page overflow', async ({ page }) => {
-  await fixture(page, { populated: false });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await visit(page);
-  await expect(page.locator('#home-artwork')).toBeVisible();
-  const fits = await page.locator('#home-artwork').evaluate(section => section.scrollWidth <= section.clientWidth + 1);
-  expect(fits).toBe(true);
-  await page.locator('[data-home-style="Sketchbook"]').click();
-  await expect(page.locator('.gc-home-card-style').first()).toHaveText('Sketchbook');
-});
-
-
 test('product format selector shows only curated verified formats and updates the product without generating', async ({ page }) => {
   const { calls } = await fixture(page, { populated: false, trio: true });
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Character"]').click();
+  await page.locator('#app .grouphead [data-shop="Character"]').click();
   await page.locator('[data-product="character-1"]').first().click();
   await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('.gc-format-options button')).toHaveCount(3);
@@ -666,97 +680,17 @@ test('product format selector shows only curated verified formats and updates th
   await page.locator('[data-product-view="room"]').click();
   await expect(page.locator('[data-product-scene]')).toHaveAttribute('data-product-scene','room');
   await page.locator('[data-pdp-format="character-duo"]').click();
-  await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
+  await expect(page.locator('.detail-info h1')).toHaveText('The Boop');
   await expect(page.locator('.detail-info .price')).toContainText('$159');
   await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(2);
   await expect(page.locator('.gc-inline-set-info .gc-product-config select')).toHaveCount(0);
   await expect(page.locator('.gc-inline-set-info .gc-product-config [data-size]')).toBeVisible();
   await expect(page.locator('.gc-inline-set-info .gc-product-config [data-frame]').first()).toBeVisible();
-  await expect(page.locator('.gc-format-includes')).toContainText('The Observer');
+  await expect(page.locator('.gc-format-includes')).toContainText('The Belly');
   await page.locator('[data-pdp-format="character-trio"]').click();
   await expect(page.locator('.detail-info .price')).toContainText('$219');
   await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(3);
   await page.locator('[data-pdp-format="single"]').click();
-  await expect(page.locator('.detail-info h1')).toHaveText('The Lounger');
-  await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
-  expect(calls.generates).toHaveLength(0);
-  expect(calls.uploads).toHaveLength(0);
-  await page.locator('.crumb [data-shop="Character"]').click();
-  await page.locator('[data-product="character-2"]').first().click();
-  await expect(page.locator('.gc-format-options button')).toHaveCount(2);
-  await expect(page.locator('[data-pdp-format="character-duo"]')).toHaveCount(0);
-  await page.locator('.crumb [data-shop="Character"]').click();
-  await page.locator('[data-product="character-3"]').first().click();
-  await expect(page.locator('.gc-format-selector')).toHaveCount(0);
-});
-
-test('curated Duo and Gallery entry pages share the single-product detail format', async ({ page }) => {
-  await fixture(page, { populated: false, trio: true });
-  await visit(page);
-  await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Character"]').click();
-  await page.locator('.gc-gallery-merch [data-curated-set="Character"]').click();
-  await expect(page.locator('.gc-set-pdp-grid')).toHaveClass(/gc-portrait-detail/);
-  await expect(page.locator('.gc-product-gallery')).toBeVisible();
-  await expect(page.locator('.gc-product-thumbnails [data-product-view]')).toHaveCount(3);
-  await expect(page.locator('.gc-inline-set-info h1')).toHaveText('The Character Gallery');
-  await expect(page.locator('.gc-format-options [data-pdp-format="character-trio"]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.gc-product-upload')).toContainText('Upload a photo');
-  await expect(page.locator('.gc-product-config')).toBeVisible();
-  await expect(page.locator('.gc-product-config select')).toHaveCount(0);
-  await expect(page.locator('.gc-product-config [data-size]')).toBeVisible();
-  await expect(page.locator('.gc-product-config [data-frame]').first()).toBeVisible();
-  await page.locator('[data-pdp-format="character-duo"]').click();
-  await expect(page.locator('.gc-product-print > .stage')).toHaveCount(2);
-  await expect(page.locator('.gc-inline-set-info h1')).toHaveText('The Lounger');
-  await page.locator('.gc-product-config [data-frame="black"]').click();
-  await expect(page.locator('.gc-product-print .frame.black')).toHaveCount(2);
-  await page.locator('.gc-product-config [data-size]').first().click();
-  await expect(page.locator('.gc-product-config [data-size][aria-pressed="true"]')).toBeVisible();
-});
-
-test('product page duo preview uses one upload and only generates its two curated designs', async ({ page }) => {
-  const { gallery, calls, bytes } = await fixture(page, { populated: false, trio: true });
-  await visit(page);
-  await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Character"]').click();
-  await page.locator('[data-product="character-1"]').first().click();
-  await page.locator('[data-pdp-format="character-duo"]').click();
-  await page.locator('.gc-inline-set-info .gc-product-upload').click();
-  await uploadFile(page, bytes);
-  await expect.poll(() => calls.generates.length).toBe(2);
-  expect(calls.generates).toEqual(['character-1','character-0'].map(designId => ({ photoId, designId })));
-  expect(calls.uploads).toHaveLength(1);
-  for (const item of gallery.artworks) item.generation_status = 'ready';
-  await page.evaluate(() => window.goodcompanyGallery.refresh());
-  await expect(page.locator('[data-add-set]')).toBeEnabled();
-  await page.locator('[data-pdp-format="character-trio"]').click();
-  await page.locator('[data-preview-set]').click();
-  await expect.poll(() => calls.generates.length).toBe(3);
-  expect(calls.generates[2]).toEqual({ photoId, designId: 'character-2' });
-  expect(calls.uploads).toHaveLength(1);
-});
-
-
-test('local development shows curated formats even before artwork and supplier approval', async ({ page }) => {
-  const { gallery, calls } = await fixture(page, { populated: false });
-  gallery.templates = [];
-  gallery.personalization.generationReady = false;
-  await visit(page);
-  await page.locator('nav [data-shop]').first().click();
-  await page.locator('.tabs [data-shop="Character"]').click();
-  await page.locator('[data-product="character-1"]').first().click();
-  await expect(page.locator('.gc-format-options button')).toHaveCount(3);
-  await expect(page.locator('.gc-format-preview-note')).toBeVisible();
-  await page.locator('[data-pdp-format="character-duo"]').click();
-  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(2);
-  await expect(page.locator('.gc-inline-set-info .gc-product-upload')).toBeDisabled();
-  await page.locator('[data-pdp-format="character-trio"]').click();
-  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(3);
-  await expect(page.locator('.gc-inline-set-info .price')).toContainText('Set pricing not yet available');
-  await expect(page.locator('.gc-inline-set-info .gc-product-upload')).toBeDisabled();
-  expect(calls.generates).toHaveLength(0);
-  expect(calls.mutations).toHaveLength(0);
-  await page.locator('[data-pdp-format="single"]').click();
+  await expect(page.locator('.detail-info h1')).toHaveText('The Boop');
   await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
 });

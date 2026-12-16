@@ -116,6 +116,9 @@ export async function finishDirectUpload(db, session, uploadId, { maxBytes, uplo
 
 /** Bounded service-role sweep; returns the number of removed receipts. */
 export async function cleanupDirectUploads(client, checked) {
+  // Fence crashed processors before deleting their staging bytes. A missing
+  // migration fails closed: never fall back to deleting live processing rows.
+  checked(await client.rpc('recover_expired_photo_uploads'));
   const now = new Date().toISOString();
   const receipts = checked(await client.from('photo_upload_receipts').select('id,session_id,path,status,expires_at')
     .in('status', ['pending', 'failed']).lt('expires_at', now).order('expires_at').limit(100));

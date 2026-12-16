@@ -126,7 +126,7 @@ export async function gallerySnapshot(session) {
   const scope = query => owners.length === 1 ? query.eq('session_id', session.id) : query.in('session_id', owners);
   const pets = checked(await scope(db.from('pets').select('id,name,species,created_at')).order('created_at'));
   const photos = checked(await scope(db.from('pet_photos').select('id,pet_id,thumbnail_storage_path,validation_status,warnings,error_code,error_message,created_at')).order('created_at'));
-  const artworks = checked(await scope(db.from('artworks').select('id,pet_id,pet_photo_id,design_id,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts,template_id,regeneration_index,created_at')).order('created_at'));
+  const artworks = checked(await scope(db.from('artworks').select('id,pet_id,pet_photo_id,design_id,prompt_version,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts,template_id,regeneration_index,created_at')).order('created_at'));
   const favorites = checked(await scope(db.from('favorites').select('artwork_id')));
   const catalog = await personalizationCatalog(db, checked, signed);
   return {

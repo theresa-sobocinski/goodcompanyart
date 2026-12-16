@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialDesigns, templatePrompt, personalizationCatalog } from '../artwork-templates.mjs';
+import { initialDesigns, templatePrompt, personalizationCatalog, PET_SUBJECT_SELECTION } from '../artwork-templates.mjs';
+import { bathTemplate } from '../bath-template.mjs';
 
 const settings = { initial_previews: 3, initial_design_ids: ['classic-a','abstract-a','editorial-a'] };
 const templates = ['classic','abstract','editorial'].flatMap(style => [
@@ -25,9 +26,25 @@ test('immutable template prompt separates customer identity from style reference
   assert.match(prompt, /distinctive fur colors/);
   assert.match(prompt, /No unintended text/);
   assert.match(prompt, /Approved base\nApproved design/);
+  assert.ok(prompt.includes(PET_SUBJECT_SELECTION));
   assert.throws(() => templatePrompt({ ...template, reference_paths: [] }), /reference images/);
   assert.throws(() => templatePrompt({ ...template, quality: 'invented' }), /instructions/);
   assert.throws(() => templatePrompt({ ...template, target_ratio: '1:1' }), /instructions/);
+});
+test('both versioned image orderings select one dog without blending identities', () => {
+  const input = { referencePath: 'approved/reference.png', referenceHash: 'a'.repeat(64),
+    samplePath: 'approved/sample.png', estimatedCost: 1 };
+  const styleFirst = bathTemplate(input);
+  const customerFirst = { ...styleFirst, input_order: 'customer-first',
+    generation_prompt: 'Use Image 1 for pet identity and Image 2 for style.' };
+  for (const template of [styleFirst, customerFirst]) {
+    const prompt = templatePrompt(template);
+    assert.ok(prompt.includes(PET_SUBJECT_SELECTION));
+    assert.match(prompt, /Prefer a dog/);
+    assert.match(prompt, /largest visible face/);
+    assert.match(prompt, /closest to the image center, then the leftmost face/);
+    assert.match(prompt, /never combine their faces, coats or markings/);
+  }
 });
 test('public personalization catalog never exposes prompts, original photos or reference paths', async () => {
   const rows = { personalization_settings: settings,

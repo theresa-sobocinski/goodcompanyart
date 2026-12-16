@@ -25,6 +25,8 @@ const petTwo = '44444444-4444-4444-8444-444444444444';
 const photoTwo = '55555555-5555-4555-8555-555555555555';
 
 async function fixture(page, options = {}) {
+  // Exercise saved favorites behind the disabled launch management gate.
+  await page.context().addInitScript(() => { window.__GOODCOMPANY_ARTWORK_MANAGEMENT_ENABLED = true; });
   // Approved supplier configuration is fixture evidence, never an offline
   // marketing fallback. Keep the real client verification gate in operation.
   await page.context().route('**/product-catalog.js', async route => {
@@ -173,7 +175,7 @@ test('gallery upload saves photo without generation, supports explicit preview a
   const { gallery, generations, bytes } = await fixture(page);
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'My Gallery', exact: true })).toBeVisible();
-  await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+  await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await expect(page.getByRole('heading', { name: 'Meet your new muse.' })).toBeVisible();
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
   await expect(page.locator('#drop img')).toBeVisible();
@@ -252,7 +254,7 @@ test('product upload preserves size and frame; bag and photo persist without reg
 
 test('upload validation, replacement and removal work without an account', async ({ page }) => {
   const { bytes } = await fixture(page);
-  await page.goto('/'); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+  await page.goto('/'); await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(20 * 1024 * 1024 + 1) });
   await expect(page.locator('#uploadError')).toHaveText('Choose a photo under 20 MB.');
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
@@ -266,7 +268,7 @@ test('upload validation, replacement and removal work without an account', async
 
 test('HEIC photo displays locally and is sent once in its original format', async ({ page }) => {
   const { gallery } = await fixture(page);
-  await page.goto('/'); await page.locator('header [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
+  await page.goto('/'); await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await page.locator('#file').setInputFiles('test/fixtures/valid.heic');
   await expect(page.locator('#uploadStatus')).toHaveText('Photo selected', { timeout: 20000 });
   await expect(page.locator('#drop img')).toBeVisible();
@@ -742,15 +744,19 @@ test('payment return polls current order status and retains the server new cart'
   let requests = 0;
   await page.clock.install();
   await page.route('**/api/checkout-session?**', route => {
+    expect(route.request().method()).toBe('GET');
     requests++;
     if (requests === 2) cart.id = 'post-payment-cart';
-    return route.fulfill({ json: { paymentStatus: 'paid', orderStatus: requests === 1 ? 'pending' : 'paid' } });
+    return route.fulfill({ json: { paymentStatus: 'paid', orderStatus: requests === 1 ? 'pending' : 'paid',
+      order: requests === 1 ? null : { id: '11111111-1111-4111-8111-111111111111', orderNumber: 'GC-POLL',
+        paymentStatus: 'paid', fulfillmentStatus: 'shipped', confirmationEmailStatus: null, items: [],
+        subtotalCents: 8900, shippingCents: 695, taxCents: 0, totalCents: 9595 } } });
   });
   await page.goto('/?checkout=success&session_id=cs_test_poll&keep=yes');
   await expect(page.locator('#toast')).toContainText('still being recorded');
   await page.clock.fastForward(2001);
-  await expect(page.locator('#toast')).toContainText('Your order is recorded');
-  await expect(page).toHaveURL(/keep=yes$/);
+  await expect(page.locator('#orderTitle')).toHaveText('Thank you for your order!');
+  await expect(page).toHaveURL(/keep=yes&order=11111111-1111-4111-8111-111111111111$/);
   expect(await page.evaluate(async () => (await window.goodcompanyGallery.flushCart()).id)).toBe('post-payment-cart');
   expect(cart.items).toHaveLength(1); expect(operations).toHaveLength(0);
   await page.clock.fastForward(30_000);

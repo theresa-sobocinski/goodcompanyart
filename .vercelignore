@@ -1,0 +1,18 @@
+.git
+.env
+.env.*
+.local
+.projects
+.agents
+.next
+node_modules
+test
+test-results
+playwright-report
+docs
+supabase
+.DS_Store
+*.log
+*.tsbuildinfo
+# Development-only reference image not used by runtime templates.
+ study-reference.png

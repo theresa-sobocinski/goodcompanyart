@@ -21,7 +21,8 @@ const session = () => ({ id: 'cs_test_fixture', livemode: false, metadata: { sto
   collected_information: { shipping_details: { name: 'Fixture Guest', address: { country: 'US', state: 'CA',
     postal_code: '90210', line1: '123 Example Street', line2: null, city: 'Example' } } },
   customer_details: { email: 'fixture@example.test' },
-  payment_intent: { id: 'pi_fixture', latest_charge: { id: 'ch_fixture', outcome: { risk_level: 'normal', type: 'authorized' }, review: null } } });
+  payment_intent: { id: 'pi_fixture', status: 'succeeded', livemode: false, currency: 'usd', amount: 10290, amount_received: 10290,
+    latest_charge: { id: 'ch_fixture', outcome: { risk_level: 'normal', type: 'authorized' }, review: null } } });
 
 function paymentFixture(value = session()) {
   const calls = [], retrieved = [];
@@ -79,12 +80,12 @@ test('verified event normalization retrieves authoritative amount, destination, 
 
 for (const [name, modify, hold] of [
   ['high retrieved risk despite safe embedded event', s => { s.payment_intent.latest_charge.outcome.risk_level = 'highest'; }, true],
-  ['missing charge', s => { s.payment_intent = 'pi_fixture'; }, true],
+  ['missing charge', s => { s.payment_intent.latest_charge = null; }, true],
   ['unexpanded charge', s => { s.payment_intent.latest_charge = 'ch_fixture'; }, true],
   ['missing outcome', s => { delete s.payment_intent.latest_charge.outcome; }, true],
   ['manual review', s => { s.payment_intent.latest_charge.outcome.type = 'manual_review'; }, true],
   ['open review', s => { s.payment_intent.latest_charge.review = 'prv_fixture'; }, true],
-  ['threshold equality', s => { s.amount_total = 50000; }, true],
+  ['threshold equality', s => { s.amount_total = s.payment_intent.amount = s.payment_intent.amount_received = 50000; }, true],
   ['not assessed', s => { s.payment_intent.latest_charge.outcome.risk_level = 'not_assessed'; }, false],
   ['unpaid missing charge', s => { s.payment_status = 'unpaid'; s.payment_intent = null; }, false],
 ]) test(`payment risk: ${name}`, async () => {
@@ -117,6 +118,34 @@ for (const type of ['checkout.session.async_payment_succeeded', 'checkout.sessio
 test('live signed events are rejected with test keys before provider or database access', async () => {
   const f = paymentFixture(); await assert.rejects(run(f, { ...event(), livemode: true }), safeError(400, 'environment_mismatch'));
   assert.deepEqual(f.calls, []); assert.deepEqual(f.retrieved, []);
+});
+test('test events cannot enter the live integration, even for unknown event types', async () => {
+  const f = paymentFixture();
+  await assert.rejects(run(f, event('customer.updated'), { APP_ENV: 'production', STRIPE_ALLOW_LIVE_PAYMENTS: 'true',
+    STRIPE_SECRET_KEY: 'rk_live_fixture_only' }), safeError(400, 'environment_mismatch'));
+  assert.deepEqual(f.calls, []); assert.deepEqual(f.retrieved, []);
+});
+for (const [name, modify] of [
+  ['missing intent', s => { s.payment_intent = null; }],
+  ['unexpanded intent', s => { s.payment_intent = 'pi_fixture'; }],
+  ['processing intent', s => { s.payment_intent.status = 'processing'; }],
+  ['failed intent', s => { s.payment_intent.status = 'requires_payment_method'; }],
+  ['live intent', s => { s.payment_intent.livemode = true; }],
+  ['unknown mode', s => { delete s.payment_intent.livemode; }],
+  ['currency mismatch', s => { s.payment_intent.currency = 'eur'; }],
+  ['amount mismatch', s => { s.payment_intent.amount = 1; }],
+  ['partially received amount', s => { s.payment_intent.amount_received = 1; }],
+  ['missing received amount', s => { delete s.payment_intent.amount_received; }],
+  ['invalid intent identity', s => { s.payment_intent.id = 'ch_fixture'; }],
+  ['noninteger checkout total', s => { s.amount_total = 10290.5; }],
+]) test(`paid webhook rejects ${name} before durable settlement or fulfillment`, async () => {
+  const s = session(); modify(s); const f = paymentFixture(s);
+  await assert.rejects(run(f), safeError(503, 'payment_verification_failed'));
+  assert.deepEqual(f.calls, []);
+});
+test('retrieved checkout identity must match the signed event object', async () => {
+  const s = session(); s.id = 'cs_test_other'; const f = paymentFixture(s);
+  await assert.rejects(run(f), safeError(400)); assert.deepEqual(f.calls, []);
 });
 test('retrieved livemode mismatch is rejected before database ingress', async () => {
   const s = session(); s.livemode = true; const f = paymentFixture(s);
@@ -216,7 +245,8 @@ function orderFixture() {
     request_params: null, created_at: new Date().toISOString() } },
     payments: { data: { status: 'partially_refunded', shipping_cents: 750, tax_cents: 640, settled_cents: 9790, supplier_cost: 10 } },
     print_fulfillments: { data: { status: 'held', manual_hold: true, shipping_address: destination, supplier_status: 'Printing' } },
-    designs: { data: [{ id: 'oil-0', name: 'Approved oil', prompt: 'private-secret' }] } };
+    designs: { data: [{ id: 'oil-0', name: 'Approved oil', prompt: 'private-secret' }] },
+    customer_communication_jobs: { data: [] }, order_email_outbox: { data: null }, supplier_order_progress: { data: null } };
   const client = { from(table) {
     assert.ok(Object.hasOwn(results, table));
     const query = { select(fields) { calls.push({ table, fields }); return query; },
@@ -228,6 +258,58 @@ function orderFixture() {
   } }; } } };
   return { client, calls, signs, order, results };
 }
+test('getOrder scopes signed email access before storage and never exposes bearer credentials', async () => {
+  const { confirmationToken } = await import('../order-confirmation.mjs');
+  const env = { SESSION_HMAC_SECRET: 'fixture-only-confirmation-secret-at-least-32-characters' };
+  const token = confirmationToken(orderId, eventUuid, new Date().toISOString(), env);
+  const f = orderFixture();
+  f.order.items[0].digitalAddon = true;
+  f.results.order_email_outbox = { data: { recipient: 'verified@example.test' } };
+  f.results.supplier_order_progress = { data: { snapshot: { status: 'Delivered', supplierSecret: 'private-secret' }, last_checked_at: new Date().toISOString() } };
+  f.results.print_fulfillments.data.manual_hold = false;
+  const result = await getOrder(f.client, null, orderId, { token, env });
+  assert.equal(result.email, 'verified@example.test'); assert.equal(result.fulfillmentStatus, 'delivered');
+  assert.equal(result.items[0].digitalAddon, true);
+  assert.ok(!JSON.stringify(result).includes(token)); assert.doesNotMatch(JSON.stringify(result), /supplierSecret|private-secret/);
+  const denied = orderFixture();
+  await assert.rejects(getOrder(denied.client, { id: ownerId }, orderId, { token: token + 'x', env }), safeError(404));
+  assert.deepEqual(denied.calls, []); assert.deepEqual(denied.signs, []);
+});
+
+test('getOrder collection readiness is per purchased version, not all-or-nothing', async () => {
+  const f = orderFixture();
+  f.results.payments.data.status = 'paid';
+  const item = { ...f.order.items[0], digitalAddon: true, digitalAddonPriceCents: 1500 };
+  f.order.items = [item, { ...item, artworkVersionId: customerId, petName: 'Second pet' },
+    { ...item, artworkVersionId: ownerId, digitalAddon: false }];
+  f.results.artwork_version_availability = { data: { available: true } };
+  f.results.artwork_versions = { data: { master_storage_path: 'internal/master.png' } };
+  const rpcs = [];
+  f.client.rpc = async (name, args) => {
+    rpcs.push({ name, args });
+    return { data: name === 'communications_ready_versions' ? [{ version_id: eventUuid }] : false };
+  };
+  const result = await getOrder(f.client, { id: ownerId }, orderId);
+  assert.equal(result.items[0].digitalReady, true);
+  assert.equal(result.items[1].digitalReady, false);
+  assert.equal(result.items[2].artworkVersionId, undefined);
+  assert.deepEqual(rpcs, [{ name: 'communications_ready_versions', args: { order_uuid: orderId } }]);
+  assert.doesNotMatch(JSON.stringify(result), /internal\/|StoragePath/);
+});
+
+test('getOrder digital readiness fails closed on RPC errors or unrecorded payment', async () => {
+  for (const paid of [true, false]) {
+    const f = orderFixture();
+    f.order.items[0].digitalAddon = true;
+    f.order.items[0].digitalAddonPriceCents = 1500;
+    f.results.payments.data = paid ? { status: 'paid' } : null;
+    let calls = 0;
+    f.client.rpc = async () => { calls++; return { error: { message: 'private-secret' } }; };
+    const result = await getOrder(f.client, { id: ownerId }, orderId);
+    assert.notEqual(result.items[0].digitalReady, true);
+    assert.equal(calls, paid ? 1 : 0);
+  }
+});
 test('getOrder authorizes guest or linked customer before any downstream read/signing and curates output', async () => {
   for (const owner of [{ id: ownerId }, { id: eventUuid, customer_id: customerId }]) {
     const f = orderFixture(); const result = await getOrder(f.client, owner, orderId);
@@ -251,6 +333,38 @@ test('getOrder normalizes actual supplier stored address keys into the exact cus
   assert.deepEqual(result.shippingAddress, { name: 'Fixture Guest', line1: '123 Example Street', line2: 'Unit 4',
     city: 'Example', state: 'CA', postalCode: '90210', country: 'US' });
   assert.doesNotMatch(JSON.stringify(result), /street1|street2|zipcode|supplier_cost|supplier_note|private-secret/);
+});
+test('getOrder email success requires confirmation provider evidence and excludes terminal failures', async () => {
+  for (const status of ['queued','running','retry','accepted','sent','delivered','bounced','failed','complained','suppressed','review']) {
+    for (const provider_id of [null, ' ', eventUuid]) {
+      const f = orderFixture();
+      f.results.order_email_outbox.data = { recipient: 'checkout@example.test', status: 'queued' };
+      f.results.customer_communication_jobs.data = [{ status, provider_id, recipient: 'checkout@example.test' }];
+      const result = await getOrder(f.client, { id: ownerId }, orderId);
+      assert.equal(result.email, 'checkout@example.test');
+      assert.equal(result.confirmationEmailStatus, ['failed','bounced','complained','suppressed'].includes(status) ? 'failed'
+        : ['accepted','sent','delivered'].includes(status) && provider_id === eventUuid ? 'sent' : null);
+      assert.ok(!JSON.stringify(result).includes(eventUuid));
+    }
+  }
+  const f = orderFixture();
+  f.results.customer_communication_jobs.data = [{ status: 'accepted', provider_id: eventUuid }, { status: 'bounced', provider_id: eventUuid }];
+  assert.equal((await getOrder(f.client, { id: ownerId }, orderId)).confirmationEmailStatus, 'failed');
+  f.results.customer_communication_jobs = { error: { message: 'private-secret' } };
+  assert.equal((await getOrder(f.client, { id: ownerId }, orderId)).confirmationEmailStatus, null);
+});
+test('getOrder derives local preparation without inventing supplier production or shipment', async () => {
+  for (const table of ['print_fulfillments','checkout_sessions']) {
+    for (const status of ['preparing','ready','submitting','submitted','in_production','shipped','delivered']) {
+      const f = orderFixture();
+      f.results.print_fulfillments.data = null; f.results.checkout_sessions.data = null;
+      f.results[table].data = table === 'print_fulfillments' ? { status } : { fulfillment_status: status };
+      const result = await getOrder(f.client, { id: ownerId }, orderId);
+      assert.equal(result.fulfillmentStatus, ['preparing','ready','submitting','submitted'].includes(status) ? 'preparing' : 'not_started');
+    }
+  }
+  const f = orderFixture(); f.results.print_fulfillments.data = { status: 'submitting', supplier_status: 'Printing' };
+  assert.equal((await getOrder(f.client, { id: ownerId }, orderId)).fulfillmentStatus, 'in_production');
 });
 test('getOrder missing/foreign session returns 404 before downstream queries and signing', async () => {
   for (const owner of [null, { id: eventUuid }, { id: eventUuid, customer_id: eventUuid }]) {

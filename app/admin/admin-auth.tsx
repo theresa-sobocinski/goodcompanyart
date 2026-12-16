@@ -19,7 +19,7 @@ export default function AdminAuth() {
       const value = Boolean(userId);
       if (lastUserId && lastUserId !== userId) window.dispatchEvent(new Event('goodcompany:admin-signed-out'));
       lastUserId = userId;
-      setSignedIn(value); setStatus(value ? 'Signed in securely' : 'Sign in to your Goodcompany dashboard.');
+      setSignedIn(value); setStatus(value ? 'Signed in securely' : 'Sign in to your companion piece dashboard.');
       if (value) window.dispatchEvent(new Event('goodcompany:admin-ready'));
     };
     void client.auth.getSession().then(({ data }) => apply(data.session?.user.id));

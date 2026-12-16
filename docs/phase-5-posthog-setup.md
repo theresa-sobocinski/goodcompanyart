@@ -1,7 +1,62 @@
 # PostHog setup and external verification
 
-No project/dashboard was created remotely: account access is not configured.
-Use these definitions in the correct isolated project, not the internal admin.
+## Website connection — December 16, 2026
+
+- Separate free organizations preserve the existing Salty Sticker project:
+  The Companion Piece (production project **821525**) and The Companion Piece —
+  Development (development project **821526**), in the US region.
+- The public website currently uses `APP_ENV=development` and test payments.
+  Its Vercel Production deployment therefore connects to the **development**
+  PostHog project. The production key is an isolation marker only; no events
+  should enter that project until a separately reviewed production launch.
+- Website overview dashboards contain nine saved insights each:
+  [current website / development](https://us.posthog.com/project/821526/dashboard/2514013)
+  and [future production](https://us.posthog.com/project/821525/dashboard/2514015).
+  They cover visitors, page views, product interest, device categories, traffic
+  sources, journey sessions, personalization, checkout, and verified purchases.
+- Hosted settings: `ANALYTICS_ENABLED=true`, `ANALYTICS_WORKER_ENABLED=true`,
+  `POSTHOG_ENV=development`, US ingestion host, separate public project keys,
+  and a 5,000-event daily database cap. No personal/secret PostHog API key is
+  needed at runtime. No paid subscription or payment method was added.
+- `/api/internal/analytics-worker` is authenticated with the existing server-only
+  `CRON_SECRET`, awaits at most three leased jobs with bounded provider/database
+  I/O, and returns aggregate counts only. The Supabase schedule reuses the
+  existing vault secret without reading or rotating it. Configure paused with
+  `scripts/setup-analytics-cron.mjs --configure-development`; activate only after
+  deployment verification with `--activate-development`.
+- Analytics remains opt-in, respects Do Not Track / Global Privacy Control,
+  and excludes photos, artwork, email/address fields and private URL tokens.
+  Session replay, autocapture, heatmaps, console capture and advertising remain
+  disabled. No synthetic purchases are sent as part of setup.
+- Local sandbox fixtures remain analytics-disabled; this setup does not alter
+  local sandbox mode, generation, payment, fulfillment or email permissions.
+
+### Verified hosted behavior
+
+- The website is connected and the `companion-development-analytics-worker`
+  schedule is active every minute. Actual scheduled HTTP responses returned
+  `200` with `disabled:false` and processed counts, not merely successful cron SQL.
+- A consented public browsing visit produced `$pageview`, `product_viewed` and
+  `design_selected`. All three were acknowledged in the development queue and
+  independently confirmed in PostHog's project events API. The future production
+  project's events API remained empty. No synthetic checkout or purchase occurred.
+- Selecting **Essential only** saved revoked consent. Subsequent size, frame and
+  homepage interactions made zero analytics event requests, and the queue still
+  contained only the same three delivered events. The verification browser was
+  left with analytics and advertising consent disabled.
+- Hosted `STRIPE_SANDBOX_TEST_MODE=false` disables the fixture simulator that
+  previously blocked analytics; it does **not** enable Stripe live mode. Local
+  fixture settings and payment/fulfillment/email safety gates remain unchanged.
+- Final validation: 668 unit tests passed, TypeScript and production build passed,
+  and `git diff --check` passed. The existing sandbox file-tracing build warning
+  remains. Session recordings, autocapture, heatmaps and Meta tracking were verified
+  off. Both PostHog organizations use the free plan; no paid upgrade was purchased.
+- The 5,000-event limit is an application/database daily cap, not a separately
+  configured PostHog monthly billing limit. Future production launch still requires
+  explicit runtime/database/payment review and switching to the production project.
+
+The detailed insight definitions below remain guidance for future expansion,
+not a claim that every listed dashboard or experiment has been created.
 
 ## Project and billing
 
@@ -21,7 +76,7 @@ Use these definitions in the correct isolated project, not the internal admin.
 
 Dashboards → New dashboard → Blank. Insights → New insight; save each insight to
 the named dashboard below. Default last 30 days, daily interval, production only.
-Unique visitors = unique distinct IDs; sessions = unique session_id (Goodcompany
+Unique visitors = unique distinct IDs; sessions = unique session_id (companion piece
 journey guest session, **not** PostHog 30-minute browsing session). This distinction
 must remain in dashboard descriptions. New/returning uses first_seen on a distinct
 ID; do not infer customer count from sessions.
@@ -104,14 +159,18 @@ autocapture is disabled. This is a launch acceptance blocker, not verified work.
 
 ## Meta verification
 
-Use a separate test Pixel, CAPI token, META_ENV and META_TEST_EVENT_CODE. Set
-META_PRODUCTION_PIXEL_ID marker for nonproduction isolation. Consent to ads on
+Use a separate test Pixel/CAPI token, META_MARKETING_ENV=test, META_TEST_MODE=true,
+and META_TEST_EVENT_CODE. Set META_PRODUCTION_PIXEL_ID for nonproduction isolation. Consent to ads on
 the public storefront; verify PageView/ViewContent and matching event IDs in Test
-Events. Private upload/gallery pages revoke browser Pixel; allowed CAPI events
-continue using saved consented matching IDs. Complete one sandbox Stripe order
+Events. Private upload/gallery pages suspend browser Pixel/capture until a safe
+public-page reload; this does not withdraw consent or replace trusted public source
+context. Allowed CAPI events continue using saved consented matching IDs. Actual
+opt-out/DNT/GPC/internal withdrawal clears identifiers and server consent, and the
+claim RPC blocks queued CAPI. Complete one normal durable Stripe test order (not
+the synthetic sandbox bag/email flow)
 and its signed webhook, run analytics worker twice: one Purchase event ID
 purchase:<order UUID> and exactly one conversion. Verify actual paid value,
-currency, product IDs, quantity. No purchase is emitted by return page. Check
+currency; production payloads use authoritative money and no private product metadata. No purchase is emitted by return page. Check
 consent revocation suppresses subsequent sends. Keep production disabled until
 these checks succeed. No advertising campaigns are created by this integration.
 

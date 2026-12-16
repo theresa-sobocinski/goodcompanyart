@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PhotoError } from './photo-processing.mjs';
 import { assertStripeEnvironment } from './environment.mjs';
+import { verifyConfirmationToken, confirmationAddress, confirmationProgress, confirmationEmailStatus, confirmationEmailDelivery } from './order-confirmation.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const CHECKOUT = new Set(['checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.async_payment_failed','checkout.session.expired']);
@@ -48,7 +49,8 @@ export function validateDestination(value) {
  */
 export async function processStripeEvent(client, stripe, event, rawBody, env = process.env) {
   assertStripeEnvironment(env);
-  if (event.livemode === true && !/^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY || '')) throw new PhotoError('Live events are not accepted in this environment.', 400, 'environment_mismatch');
+  const liveKey = /^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY || '');
+  if (typeof event.livemode !== 'boolean' || event.livemode !== liveKey) throw new PhotoError('Stripe events are not accepted in this environment.', 400, 'environment_mismatch');
   const integration = env.STRIPE_INTEGRATION_KEY || 'goodcompany';
   const rawHash = createHash('sha256').update(rawBody).digest('hex');
   const object = event.data.object;
@@ -56,10 +58,21 @@ export async function processStripeEvent(client, stripe, event, rawBody, env = p
   if (CHECKOUT.has(event.type)) {
     const session = await stripe.checkout.sessions.retrieve(object.id, { expand: ['payment_intent.latest_charge'] });
     if (session.metadata?.storefront !== 'goodcompanyart') return { ignored: true };
-    if (session.livemode !== (event.livemode === true)) throw new PhotoError('Stripe environment mismatch.', 400);
+    if (session.id !== object.id || session.livemode !== event.livemode) throw new PhotoError('Stripe environment mismatch.', 400);
     const shipping = session.collected_information?.shipping_details || session.shipping_details;
     const address = shipping?.address;
     const intent = session.payment_intent;
+    // A signed event and a paid Session flag are not sufficient settlement
+    // evidence. Require the freshly expanded, fully received matching intent.
+    // Missing expansion/evidence returns non-2xx so Stripe can redeliver.
+    if (session.payment_status === 'paid') {
+      if (!intent || typeof intent !== 'object' || !/^pi_[a-zA-Z0-9_]+$/.test(intent.id || '') ||
+          intent.status !== 'succeeded' || intent.livemode !== liveKey || intent.currency !== session.currency ||
+          !Number.isSafeInteger(session.amount_total) || session.amount_total <= 0 ||
+          intent.amount !== session.amount_total || intent.amount_received !== session.amount_total) {
+        throw new PhotoError('Payment evidence is incomplete or does not match checkout. Retry delivery.', 503, 'payment_verification_failed');
+      }
+    }
     const charge = intent && typeof intent === 'object' ? intent.latest_charge : null;
     const risk = typeof charge === 'object' ? charge?.outcome : null;
     const highValue = Number(env.COMMERCE_REVIEW_THRESHOLD_CENTS || 50000);
@@ -104,12 +117,14 @@ export async function processStripeEvent(client, stripe, event, rawBody, env = p
 
 /** Cookie/account authorization precedes storage signing. Never project internal
  * supplier costs, storage paths, model prompts or full Stripe objects. */
-export async function getOrder(client, session, orderId) {
+export async function getOrder(client, session, orderId, { token = null, env = process.env } = {}) {
   if (!UUID.test(orderId || '')) throw new PhotoError('Order not found.', 404);
+  const credential = token !== null && verifyConfirmationToken(token, orderId, env);
+  if (token !== null && !credential) throw new PhotoError('Order not found.', 404);
   const result = await client.from('gallery_orders').select('id,session_id,customer_id,status,items,created_at,subtotal_cents,discount_cents,total_cents,shipping_cents,settled_amount_cents').eq('id', orderId).maybeSingle();
   if (result.error) throw new PhotoError('Order confirmation is temporarily unavailable.', 503);
   const order = result.data;
-  if (!order || !session || (order.session_id !== session.id && (!session.customer_id || order.customer_id !== session.customer_id))) throw new PhotoError('Order not found.', 404);
+  if (!order || (!credential && (!session || (order.session_id !== session.id && (!session.customer_id || order.customer_id !== session.customer_id))))) throw new PhotoError('Order not found.', 404);
   const [checkoutResult, paymentResult, fulfillmentResult, designResult] = await Promise.all([
     client.from('checkout_sessions').select('payment_status,fulfillment_status').eq('order_id', orderId).maybeSingle(),
     client.from('payments').select('merchandise_cents,shipping_cents,tax_cents,settled_cents,status').eq('order_id', orderId).maybeSingle(),
@@ -118,30 +133,74 @@ export async function getOrder(client, session, orderId) {
   ]);
   if ([checkoutResult,paymentResult,fulfillmentResult,designResult].some(result => result.error)) throw new PhotoError('Order confirmation is temporarily unavailable.', 503);
   const payment = paymentResult.data, checkout = checkoutResult.data, fulfillment = fulfillmentResult.data;
+  // Optional supplier cache must never block a verified payment confirmation.
+  let progress = null, email = null, emailStatus = null;
+  try {
+    const cached = await client.from('supplier_order_progress').select('snapshot,last_checked_at').eq('order_id', orderId).maybeSingle();
+    if (!cached.error && cached.data?.last_checked_at) progress = cached.data.snapshot;
+  } catch {}
+  try {
+    const contact = await client.from('order_email_outbox').select('recipient').eq('order_id', orderId).eq('kind', 'confirmation').maybeSingle();
+    if (!contact.error) email = contact.data?.recipient || null;
+  } catch {}
+  try {
+    const communications = await client.from('customer_communication_jobs').select('status,provider_id,recipient').eq('order_id', orderId).eq('kind', 'confirmation');
+    if (!communications.error) {
+      const jobs = communications.data || [];
+      email ||= jobs.find(job => job.recipient)?.recipient || null;
+      // Fail closed on conflicting/terminal evidence, not merely an old send.
+      const statuses = jobs.map(confirmationEmailStatus);
+      emailStatus = statuses.includes('failed') ? 'failed' : statuses.includes('sent') ? 'sent' : null;
+    }
+  } catch {}
+  // Optional newer columns: preserve the original provider-evidence query and
+  // its sent/null/failed mapping for older schemas and clients.
+  let delivery = confirmationEmailDelivery(null);
+  try {
+    const actual = await client.from('customer_communication_jobs').select('status,accepted_at,delivered_at').eq('order_id', orderId).eq('kind', 'confirmation');
+    if (!actual.error) {
+      const jobs = (actual.data || []).map(confirmationEmailDelivery);
+      const priority = ['complained', 'bounced', 'suppressed', 'failed', 'review', 'retry', 'running', 'queued', 'delivered', 'accepted', 'sent'];
+      delivery = priority.map(status => jobs.find(job => job.deliveryStatus === status)).find(Boolean) || delivery;
+    }
+  } catch {}
   const names = new Map((designResult.data || []).map(design => [design.id, design.name]));
+  // Checkout's paid flag is display evidence only; downloads require a durable
+  // payment. One missing collection member must not hide another ready master.
+  const paid = payment?.status === 'paid';
+  const readyVersions = new Set();
+  if (paid && order.items.some(item => item.digitalAddon === true
+    && Number.isSafeInteger(item.digitalAddonPriceCents) && item.digitalAddonPriceCents > 0)) try {
+    const ready = await client.rpc('communications_ready_versions', { order_uuid: order.id });
+    if (!ready.error && Array.isArray(ready.data)) for (const version of ready.data) {
+      if (UUID.test(version?.version_id || '')) readyVersions.add(version.version_id.toLowerCase());
+    }
+  } catch {}
   const items = [];
   for (const item of order.items) {
     let previewUrl = null;
     try { const signed = await client.storage.from('artworks').createSignedUrl(item.previewStoragePath, 300); if (!signed.error) previewUrl = signed.data?.signedUrl || null; } catch {}
-    items.push({ id: item.id, artworkVersionId: item.artworkVersionId, designId: item.productId,
+    const digital = paid && item.digitalAddon === true && Number.isSafeInteger(item.digitalAddonPriceCents)
+      && item.digitalAddonPriceCents > 0 && UUID.test(item.artworkVersionId || '');
+    const digitalReady = digital && readyVersions.has(item.artworkVersionId.toLowerCase());
+    items.push({ id: item.id, designId: item.productId,
       designName: names.get(item.productId) || 'Personalized artwork', petName: item.petName, size: item.size,
       frame: item.frame, frameMaterial: item.frameMaterial, frameFinish: item.frameFinish, quantity: item.quantity,
       printWidthInches: item.printWidthInches, printHeightInches: item.printHeightInches,
       paperType: item.paperType, matConfiguration: item.matConfiguration, unitPriceCents: item.unitPriceCents,
-      discountCents: item.discountCents, linePayableCents: item.linePayableCents, previewUrl });
+      discountCents: item.discountCents, linePayableCents: item.linePayableCents,
+      digitalAddon: item.digitalAddon === true, digitalAddonPriceCents: item.digitalAddonPriceCents ?? null, previewUrl,
+      ...(digital ? { artworkVersionId: item.artworkVersionId, digitalReady } : {}) });
   }
   return { id: order.id, orderNumber: `GC-${order.id.slice(0,8).toUpperCase()}`, createdAt: order.created_at,
     paymentStatus: payment?.status || checkout?.payment_status || 'pending',
-    fulfillmentStatus: fulfillment?.manual_hold ? 'awaiting_review' : fulfillment?.supplier_status || checkout?.fulfillment_status || 'not_started',
+    fulfillmentStatus: confirmationProgress(progress?.status || fulfillment?.supplier_status, fulfillment?.manual_hold,
+      fulfillment?.status || checkout?.fulfillment_status),
+    email, confirmationEmailStatus: emailStatus, confirmationEmailDeliveryStatus: delivery.deliveryStatus,
+    confirmationEmailAcceptedAt: delivery.acceptedAt, confirmationEmailDeliveredAt: delivery.deliveredAt,
     items, currency: 'usd', subtotalCents: order.subtotal_cents, discountCents: order.discount_cents,
     shippingCents: payment?.shipping_cents ?? order.shipping_cents, taxCents: payment?.tax_cents ?? null,
     totalCents: payment?.settled_cents ?? order.total_cents + order.shipping_cents,
-    shippingAddress: fulfillment?.shipping_address ? {
-      name: fulfillment.shipping_address.name || null, line1: fulfillment.shipping_address.street1 || fulfillment.shipping_address.line1 || null,
-      line2: fulfillment.shipping_address.street2 || fulfillment.shipping_address.line2 || null,
-      city: fulfillment.shipping_address.city || null, state: fulfillment.shipping_address.state || null,
-      postalCode: fulfillment.shipping_address.zipcode || fulfillment.shipping_address.postalCode || null,
-      country: fulfillment.shipping_address.country || null,
-    } : null, productionEstimate: 'Production timing will be confirmed after artwork review.',
+    shippingAddress: confirmationAddress(fulfillment?.shipping_address), productionEstimate: 'Production timing will be confirmed after artwork review.',
     deliveryEstimate: 'Delivery timing will be confirmed with your shipping update.', supportEmail: process.env.COMMERCE_SUPPORT_EMAIL || null };
 }

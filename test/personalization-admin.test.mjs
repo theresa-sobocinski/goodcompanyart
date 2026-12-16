@@ -2,6 +2,8 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { handlePersonalizationAdmin } from '../personalization-admin.mjs';
 import sharp from 'sharp';
+import { createHash } from 'node:crypto';
+import { sketchbookTemplate } from '../sketchbook-template.mjs';
 
 const referenceImage = await sharp({ create: { width: 30, height: 40, channels: 3, background: 'white' } }).png().toBuffer();
 
@@ -44,6 +46,9 @@ function job(overrides = {}) {
 }
 function mock(options = {}) {
   const tables = { artworks: [job(options.job)], designs: [{ id: 'oil-0', style_id: 'oil' }, { id: 'character-0', style_id: 'character' }],
+    artwork_generation_attempts: [{ art_id: ARTWORK, attempt: 1, template_id: TEMPLATE,
+      status: 'failed', reference_version: 'reference-v1', charge_status: 'unknown', accounted_cost: null,
+      provider_usage: null, secret: 'PRIVATE-PHOTO' }],
     artwork_templates: [template(options.template)], personalization_settings: [{ singleton: true, initial_design_ids: [],
       initial_previews: 3, additional_previews: 6, regenerations: 2, daily_requests: 12, concurrency: 3,
       session_budget: 12, daily_budget: 25, max_attempts: 3 }], guest_sessions: [{ id: SESSION, created_at: '2026-12-01T00:00:00Z', token_hash: 'PRIVATE-TOKEN' }],
@@ -144,6 +149,28 @@ async function call(mocked, method = 'GET', suffix = '', input, headers = {}, ra
 function rejects(action, code) {
   return assert.rejects(action, error => error.statusCode === code && !/SECRET|private\.example/.test(error.message));
 }
+
+test('style-first template approval requires complete versioned prompt and exact private reference checksum', async () => {
+  const input = { ...sketchbookTemplate({ designId: 'oil-0', referencePath: 'references/approved.png',
+    referenceHash: createHash('sha256').update(referenceImage).digest('hex'), referenceVersion: 'v1',
+    samplePath: 'samples/approved.png', estimatedCost: 0.2 }), approved: true, active: true };
+  const result = await call(mock(), 'POST', '/templates', input);
+  assert.equal(result.code, 201);
+  assert.equal(result.value.template.reference_version, 'v1');
+  assert.equal(result.value.template.input_order, 'style-first');
+  await rejects(() => call(mock(), 'POST', '/templates', { ...input, reference_hashes: ['0'.repeat(64)] }), 409);
+  await rejects(() => call(mock(), 'POST', '/templates', { ...input, reference_version: '' }), 400);
+  await rejects(() => call(mock(), 'POST', '/templates', { ...input, generation_prompt: '' }), 400);
+});
+
+test('attempt inspection uses admin authorization and exposes only bounded provenance fields', async () => {
+  const result = await call(mock(), 'GET', `/artworks/${ARTWORK}/attempts`);
+  assert.equal(result.code, 200);
+  assert.equal(result.value.attempts[0].reference_version, 'reference-v1');
+  assert.equal(result.value.attempts[0].accounted_cost, null);
+  assert.doesNotMatch(JSON.stringify(result.value), /PRIVATE-PHOTO|secret/);
+  await rejects(() => call(mock({ unauthorized: true }), 'GET', `/artworks/${ARTWORK}/attempts`), 403);
+});
 
 test('unrelated routes are not handled or authenticated', async () => {
   const mocked = mock();

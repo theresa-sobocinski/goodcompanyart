@@ -6,9 +6,12 @@ import { PRINT_SPEC, printGeometry } from './print-spec.mjs';
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const image = bytes => sharp(bytes, { failOn: 'warning', limitInputPixels: 64_000_000 });
 
-export async function loadPrintProfile(path = process.env.ARTELO_ADOBE_RGB_ICC_PATH) {
+export async function loadPrintProfile(path = process.env.ARTELO_ADOBE_RGB_ICC_PATH ||
+  (process.platform === 'darwin' ? '/System/Library/ColorSync/Profiles/AdobeRGB1998.icc' : undefined)) {
   if (!path) throw new Error('Configure the Adobe RGB (1998) ICC profile.');
-  const bytes = await readFile(path);
+  // The genuine profile is mounted by the worker host, never bundled from the
+  // development filesystem or redistributed in the application deployment.
+  const bytes = await readFile(/* turbopackIgnore: true */ path);
   if (bytes.length < 132 || bytes.toString('ascii', 16, 20) !== 'RGB ' ||
       bytes.toString('ascii', 36, 40) !== 'acsp' || !bytes.includes(Buffer.from(PRINT_SPEC.profile))) {
     throw new Error('The print ICC file must be Adobe RGB (1998).');
@@ -49,6 +52,7 @@ function makePdf(jpeg, icc, g) {
 
 export async function validatePrintFile(pdf, size, profile, maxBytes = PRINT_SPEC.maxBytes) {
   const g = printGeometry(size);
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('Invalid print file size limit.');
   if (pdf.length > Math.min(maxBytes, PRINT_SPEC.maxBytes)) throw new Error('PDF exceeds the configured file size limit.');
   // Only accept our single, full-page flattened image format. Rebuilding verifies page boxes,
   // placement, the ICC stream, cross-references and absence of extra objects or marks.
@@ -60,7 +64,7 @@ export async function validatePrintFile(pdf, size, profile, maxBytes = PRINT_SPE
   const jpeg = pdf.subarray(start, start + Number(match[1]));
   const meta = await image(jpeg).metadata();
   if (meta.format !== 'jpeg' || meta.channels !== 3 || meta.hasAlpha ||
-      meta.width !== g.canvasWidth || meta.height !== g.canvasHeight || !meta.icc?.equals(profile.bytes)) {
+      meta.width !== g.canvasWidth || meta.height !== g.canvasHeight || meta.density !== g.targetPpi || !meta.icc?.equals(profile.bytes)) {
     throw new Error('Print PDF has incorrect image dimensions, format or embedded color profile.');
   }
   if (!pdf.equals(makePdf(jpeg, profile.bytes, g))) throw new Error('Print PDF failed geometry or flattening validation.');
@@ -79,11 +83,15 @@ export async function renderPrintFile(master, size, profile) {
   if (meta.hasAlpha && !(await image(master).stats()).isOpaque) throw new Error('The purchased master has transparent pixels.');
   const jpeg = await image(master).removeAlpha().resize(g.trimWidth, g.trimHeight, { kernel: sharp.kernel.lanczos3 })
     .extend({ left: g.left, top: g.top, right: g.right, bottom: g.bottom, extendWith: 'copy' })
-    .withIccProfile(profile.path).jpeg({ quality: 98, chromaSubsampling: '4:4:4' }).toBuffer();
+    // Set density first, then convert pixels with LittleCMS to the output profile.
+    // withIccProfile transforms colors; it is not an ICC assignment-only operation.
+    .withMetadata({ density: g.targetPpi }).withIccProfile(profile.path)
+    .jpeg({ quality: 98, chromaSubsampling: '4:4:4' }).toBuffer();
   const bytes = makePdf(jpeg, profile.bytes, g);
   const validation = await validatePrintFile(bytes, size, profile);
   const sourcePpi = Math.min(meta.width / g.width, meta.height / g.height);
   return { bytes, ...validation, geometry: g, sourceWidth: meta.width, sourceHeight: meta.height, sourcePpi,
     upscaleFactor: Math.max(1, g.targetPpi / sourcePpi), upscaleMethod: 'lanczos3',
-    qualityFlags: sourcePpi < PRINT_SPEC.supplierMinPpi ? ['low_native_detail'] : [] };
+    qualityFlags: sourcePpi < PRINT_SPEC.supplierMinPpi ? ['low_native_detail'] :
+      sourcePpi < PRINT_SPEC.targetPpi ? ['below_recommended_native_detail'] : [] };
 }

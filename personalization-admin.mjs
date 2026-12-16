@@ -3,13 +3,15 @@ import { printAdminUser } from './print-admin.mjs';
 import { PhotoError } from './photo-processing.mjs';
 import sharp from 'sharp';
 import { fileTypeFromBuffer } from 'file-type';
+import { createHash } from 'node:crypto';
+import { templatePrompt } from './artwork-templates.mjs';
 
 const ROOT = '/api/admin/personalization';
 const JOB_FIELDS = 'id,session_id,design_id,template_id,prompt_version,generation_model,generation_status,attempts,retry_safe,error_code,provider_request_id,generation_cost,request_key,regeneration_index,created_at,updated_at,completed_at,processing_duration_ms';
-const TEMPLATE_FIELDS = 'id,design_id,style_id,prompt_version,base_prompt,design_prompt,composition,palette,positioning,background,negative_constraints,sample_path,reference_paths,target_ratio,model,quality,size,estimated_cost,active,featured,display_order,approved_at,created_at';
+const TEMPLATE_FIELDS = 'id,design_id,style_id,prompt_version,reference_version,generation_prompt,input_order,reference_hashes,output_format,normalization_background,base_prompt,design_prompt,composition,palette,positioning,background,negative_constraints,sample_path,reference_paths,target_ratio,model,quality,size,estimated_cost,active,featured,display_order,approved_at,created_at';
 const SETTINGS_FIELDS = 'initial_design_ids,initial_previews,additional_previews,regenerations,daily_requests,concurrency,session_budget,daily_budget,max_attempts';
 const ECONOMICS_FIELDS = 'session_id,purchases,revenue_cents,requests,successes,failures,regenerations,accounted_cost,spent_cost,unresolved_reservations,explicit_usd_cost_cents';
-const VERSION_FIELDS = 'id,artwork_id,photo_id,product_id,template_id,prompt_version,generation_model,generation_cost,width_px,height_px,mime_type,color_profile,asset_sizes,file_size_bytes,content_hash,crop_configuration,normalization_method,created_at,preview_storage_path,master_storage_path';
+const VERSION_FIELDS = 'id,artwork_id,photo_id,product_id,template_id,prompt_version,generation_parameters,generation_model,generation_cost,width_px,height_px,mime_type,color_profile,asset_sizes,file_size_bytes,content_hash,crop_configuration,normalization_method,created_at,preview_storage_path,master_storage_path';
 const ERROR_CODES = new Set(['photo_validation_failed', 'template_unavailable', 'reference_invalid',
   'generation_preflight_failed', 'provider_rate_limited', 'provider_rejected', 'provider_charge_unknown', 'asset_processing_failed']);
 const INSTRUCTIONS = ['base_prompt', 'design_prompt', 'composition', 'palette', 'positioning', 'background', 'negative_constraints'];
@@ -110,9 +112,11 @@ async function inspect(client, id) {
   const safeVersions = [];
   for (const version of versions) {
     const { preview_storage_path, master_storage_path, ...metadata } = pick(version, VERSION_FIELDS);
+    const { generation_parameters, ...safeMetadata } = metadata;
     // Sign only retained version previews. Neither raw photos nor master files
     // are needed for this basic inspector; provenance metadata remains available.
-    safeVersions.push({ ...metadata, preview: await preview(client, preview_storage_path) });
+    safeVersions.push({ ...safeMetadata, reference_version: generation_parameters?.reference_version || null,
+      preview: await preview(client, preview_storage_path) });
   }
   return { artwork: safeJob(row), versions: safeVersions };
 }
@@ -155,7 +159,7 @@ function lifecycle(input) {
   }
   if (Object.hasOwn(input, 'display_order')) integer('display_order', input.display_order);
 }
-async function createTemplate(client, input) {
+export async function createArtworkTemplate(client, input) {
   for (const key of [...INSTRUCTIONS, 'design_id', 'prompt_version', 'model', 'quality', 'size']) {
     if (!text(input[key], INSTRUCTIONS.includes(key) ? 8000 : 200)) fail(`Explicit ${key} is required.`);
   }
@@ -168,11 +172,25 @@ async function createTemplate(client, input) {
   if (input.active && !input.approved) fail('Active templates require explicit approval.');
   if (input.approved && (!input.sample_path || !input.reference_paths.length)) fail('Approved templates require sample and reference artwork.');
   if (!['low','medium','high','auto'].includes(input.quality) || !['1024x1024','1024x1536','1536x1024','auto'].includes(input.size)) fail('Unsupported image generation settings.');
+  if (input.reference_version != null && !text(input.reference_version, 200)) fail('Invalid reference version.');
+  if (input.input_order != null && !['customer-first', 'style-first'].includes(input.input_order)) fail('Invalid input order.');
+  if (input.generation_prompt != null && !text(input.generation_prompt, 16000)) fail('Invalid generation prompt.');
+  if (input.output_format != null && input.output_format !== 'png') fail('PNG artwork output is required.');
+  if (input.normalization_background != null && !/^#[a-fA-F0-9]{6}$/.test(input.normalization_background)) fail('Invalid normalization background.');
+  if (input.reference_hashes != null && (!Array.isArray(input.reference_hashes) ||
+    input.reference_hashes.length !== input.reference_paths.length || input.reference_hashes.some(hash => !/^[a-f0-9]{64}$/.test(hash)))) fail('Invalid reference checksums.');
+  if (input.input_order === 'style-first' || input.generation_prompt != null) {
+    try { templatePrompt(input); } catch { fail('Complete versioned reference configuration is required.'); }
+  }
   if (input.approved) {
     for (const key of new Set([input.sample_path, ...input.reference_paths])) {
       const blob = result(await client.storage.from('artworks').download(key), 409);
       if (!blob?.size || blob.size > 20 * 1024 * 1024) fail('Approved reference artwork is missing or too large.', 409);
       const bytes = Buffer.from(await blob.arrayBuffer());
+      if (bytes.length !== blob.size) fail('Approved reference size does not match.', 409);
+      const index = input.reference_paths.indexOf(key);
+      if (index >= 0 && input.reference_hashes?.[index] &&
+        createHash('sha256').update(bytes).digest('hex') !== input.reference_hashes[index]) fail('Approved reference checksum does not match.', 409);
       const type = await fileTypeFromBuffer(bytes);
       if (!type || !['image/jpeg','image/png','image/webp'].includes(type.mime)) fail('Approved references must be browser-compatible artwork images.', 409);
       try {
@@ -213,14 +231,21 @@ export async function handlePersonalizationAdmin(request, response, url, { readB
     let payload;
     let status = 200;
     if (request.method === 'GET' && url.pathname === ROOT) payload = await overview(client);
-    else if (request.method === 'GET' && url.pathname.startsWith(`${ROOT}/artworks/`)) {
+    else if (request.method === 'GET' && /^\/api\/admin\/personalization\/artworks\/[^/]+\/attempts$/.test(url.pathname)) {
+      const id = url.pathname.split('/').at(-2);
+      await artwork(client, id);
+      const fields = 'attempt,template_id,prompt_version,reference_version,model,status,provider_request_id,error_code,estimated_cost,accounted_cost,charge_status,provider_usage,started_at,completed_at';
+      payload = { attempts: result(await client.from('artwork_generation_attempts').select(fields).eq('art_id', id)
+        .order('attempt', { ascending: true }).limit(100)).map(row => pick(row, fields)) };
+    } else if (request.method === 'GET' && url.pathname.startsWith(`${ROOT}/artworks/`)) {
       payload = await inspect(client, url.pathname.slice(`${ROOT}/artworks/`.length));
     } else if (request.method === 'POST' && [`${ROOT}/retry`, `${ROOT}/recover`].includes(url.pathname)) {
       payload = await action(client, url.pathname.split('/').at(-1), await body(request, readBody, ['artworkUUID']));
     } else if (request.method === 'PUT' && url.pathname === `${ROOT}/settings`) {
       payload = await settingsUpdate(client, await body(request, readBody, SETTINGS_FIELDS.split(',')));
     } else if (request.method === 'POST' && url.pathname === `${ROOT}/templates`) {
-      payload = await createTemplate(client, await body(request, readBody, [...INSTRUCTIONS, 'design_id', 'prompt_version',
+      payload = await createArtworkTemplate(client, await body(request, readBody, [...INSTRUCTIONS, 'design_id', 'prompt_version',
+        'reference_version', 'generation_prompt', 'input_order', 'reference_hashes', 'output_format', 'normalization_background',
         'model', 'quality', 'size', 'target_ratio', 'estimated_cost', 'reference_paths', 'sample_path',
         'approved', 'active', 'featured', 'display_order']));
       status = 201;

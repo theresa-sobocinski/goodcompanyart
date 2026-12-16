@@ -5,7 +5,7 @@ import Script from 'next/script';
 
 export const runtime = 'nodejs';
 export const metadata = {
-  title: 'Goodcompany · Orders',
+  title: 'companion piece · Orders',
   robots: { index: false, follow: false },
   referrer: 'no-referrer' as const,
 };

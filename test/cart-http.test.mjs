@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import Stripe from 'stripe';
+import { confirmationToken } from '../order-confirmation.mjs';
 
 const hash = token => createHash('sha256').update(token).digest('hex');
 const ownerId = '11111111-1111-4111-8111-111111111111';
@@ -44,6 +45,9 @@ const preload = `
   const fetch = globalThis.fetch;
   globalThis.fetch = (input, options) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (url.origin === 'https://fixture.supabase.co' && process.env.FIXTURE_SUPABASE_PORT) {
+      return fetch('http://127.0.0.1:' + process.env.FIXTURE_SUPABASE_PORT + url.pathname + url.search, options);
+    }
     if (url.protocol !== 'http:' || !local(url.hostname)) throw new Error('Nonlocal fetch blocked');
     return fetch(input, options);
   };
@@ -228,7 +232,7 @@ async function fixtures(t) {
       return json(response, null);
     }
     const rows = table === 'guest_sessions' ? sessions : table === 'gallery_orders' ? orders
-      : table === 'checkout_sessions' ? checkoutSessions : ['payments', 'print_fulfillments', 'designs'].includes(table) ? [] : null;
+      : table === 'checkout_sessions' ? checkoutSessions : ['payments', 'print_fulfillments', 'designs', 'supplier_order_progress', 'order_email_outbox', 'customer_communication_jobs'].includes(table) ? [] : null;
     assert.ok(rows, `Unexpected table ${table}`);
     if (table === 'checkout_sessions') checkoutReads.push({ fields: url.searchParams.get('select'), orderId: url.searchParams.get('order_id') });
     const matches = rows.filter(row => [...url.searchParams].every(([key, value]) => {
@@ -257,7 +261,7 @@ async function fixtures(t) {
     assert.equal(request.headers.authorization, 'Bearer sk_test_fixture_only');
     stripeCalls.push({ method: request.method, path: url.pathname, params: new URLSearchParams(raw), headers: request.headers });
     if (request.method === 'GET' && url.pathname.startsWith('/v1/shipping_rates/')) {
-      return json(response, { id: url.pathname.split('/').at(-1), active: controls.shippingActive,
+      return json(response, { id: url.pathname.split('/').at(-1), livemode: false, active: controls.shippingActive,
         type: 'fixed_amount', fixed_amount: { currency: 'usd', amount: 0 } });
     }
     if (request.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
@@ -548,6 +552,9 @@ async function databaseFixtures(t) {
   const migrations = (await readdir(directory)).filter(name => name.endsWith('.sql')).sort();
   assert.ok(migrations.length >= 15, 'Include the Phase 5 migration chain.');
   for (const name of migrations) await pg.exec((await readFile(new URL(name, directory), 'utf8')).replace('create extension if not exists pgcrypto;', ''));
+  // This settlement/replay fixture deliberately pins its historical $7.50
+  // policy; current retail defaults are covered by shipping-rate.test.mjs.
+  await pg.exec('update cart_settings set standard_shipping_cents=750');
   await pg.exec(`update commerce_settings set production_approved_at=now(),production_approved_by='local-test-verifier',
     shipping_approved_at=now(),shipping_approved_by='local-test-verifier',
     minimum_margin_cents=500,minimum_margin_bps=1000,processor_fee_bps=290,processor_fee_fixed_cents=30,
@@ -575,7 +582,7 @@ async function databaseFixtures(t) {
     values($1,$2,$3,$4,$5,'oil-0','fixture-version',$6,$7,3600,4800)`, [versionId, artworkId, ownerId, photo.pet_id, photo.id, ...paths]);
   await pg.query('insert into artwork_version_availability(artwork_version_id) values($1)', [versionId]);
   const rpcCalls = [], stripeCalls = [], signedPaths = [], failures = [];
-  const controls = { receiveFailure: false, processFailure: false, shippingAmount: 750, session: null,
+  const controls = { receiveFailure: false, processFailure: false, shippingAmount: 750, shippingLive: false, session: null,
     refund: { id: 're_fixture', payment_intent: 'pi_fixture', amount: 1250, currency: 'usd', status: 'succeeded', created: 1800000000, livemode: false },
     dispute: { id: 'dp_fixture', payment_intent: 'pi_fixture', amount: 1000, currency: 'usd', status: 'needs_response', livemode: false } };
   const json = (res, data, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
@@ -612,7 +619,8 @@ async function databaseFixtures(t) {
       return json(res, { signedURL: `/object/sign/artworks/${path}?token=fixture` });
     }
     const table = url.pathname.split('/').at(-1);
-    assert.ok(['guest_sessions', 'gallery_orders', 'checkout_sessions', 'payments', 'print_fulfillments', 'designs', 'analytics_events'].includes(table), `Unexpected table ${table}`);
+    if (table === 'supplier_order_progress') return json(res, null);
+    assert.ok(['guest_sessions', 'gallery_orders', 'checkout_sessions', 'payments', 'print_fulfillments', 'designs', 'analytics_events', 'order_email_outbox', 'customer_communication_jobs'].includes(table), `Unexpected table ${table}`);
     if (table === 'analytics_events') {
       assert.equal(req.method, 'POST');
       const keys = Object.keys(body); assert.ok(keys.every(key => ['session_id','event_name','artwork_id','amount_cents','metadata'].includes(key)));
@@ -631,7 +639,7 @@ async function databaseFixtures(t) {
     const values = [], filters = [];
     for (const [key, value] of url.searchParams) {
       if (key === 'select') continue;
-      assert.match(key, /^(id|order_id|stripe_session_id|token_hash|expires_at)$/);
+      assert.match(key, /^(id|order_id|stripe_session_id|token_hash|expires_at|kind)$/);
       assert.match(value, /^(eq|gt)\./);
       values.push(value.slice(3)); filters.push(`${key}${value.startsWith('eq.') ? '=' : '>'}$${values.length}`);
     }
@@ -640,17 +648,19 @@ async function databaseFixtures(t) {
     return json(res, req.headers.accept?.includes('object+json') ? rows[0] ?? null : rows);
   }));
   const stripe = createServer(handler(async (req, res, url, raw) => {
-    assert.equal(req.headers.authorization, 'Bearer sk_test_fixture_only');
+    assert.ok(['Bearer sk_test_fixture_only', 'Bearer rk_live_fixture_only', 'Bearer sk_live_fixture_only'].includes(req.headers.authorization));
     const params = new URLSearchParams(raw); stripeCalls.push({ method: req.method, path: url.pathname, query: url.searchParams, params, headers: req.headers });
     if (req.method === 'GET' && url.pathname.startsWith('/v1/shipping_rates/')) return json(res, {
-      id: url.pathname.split('/').at(-1), active: true, type: 'fixed_amount', fixed_amount: { currency: 'usd', amount: controls.shippingAmount } });
+      id: url.pathname.split('/').at(-1), livemode: controls.shippingLive, active: true, type: 'fixed_amount', fixed_amount: { currency: 'usd', amount: controls.shippingAmount } });
     if (req.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
       controls.session = { id: 'cs_test_database', object: 'checkout.session', status: 'open', url: checkoutUrl, livemode: false,
         metadata: { storefront: params.get('metadata[storefront]'), orderId: params.get('metadata[orderId]'), checkout_attempt_id: params.get('metadata[checkout_attempt_id]') },
         payment_status: 'unpaid', amount_subtotal: 8900, amount_total: 9650, currency: 'usd' };
       return json(res, controls.session);
     }
-    if (req.method === 'GET' && url.pathname === '/v1/checkout/sessions/cs_test_database') return json(res, controls.session);
+    if (req.method === 'GET' && ['/v1/checkout/sessions/cs_test_database', '/v1/checkout/sessions/cs_live_database'].includes(url.pathname)) return json(res, controls.session);
+    if (req.method === 'GET' && url.pathname === '/v1/payment_intents/pi_fixture') return controls.intentFailure
+      ? json(res, { error: { message: 'fixture-only-unavailable' } }, 404) : json(res, controls.intent);
     if (req.method === 'GET' && url.pathname === '/v1/refunds/re_fixture') return json(res, controls.refund);
     if (req.method === 'GET' && url.pathname === '/v1/disputes/dp_fixture') return json(res, controls.dispute);
     throw new Error(`Unexpected Stripe request ${req.method} ${url.pathname}`);
@@ -693,6 +703,10 @@ test('commerce HTTP: actual eleven-migration checkout, authoritative settlement 
     assert.equal((await write('/api/create-checkout-session', body)).status, 503);
     assert.equal(f.stripeCalls.filter(call => call.method === 'POST').length, 0);
     f.controls.shippingAmount = 750;
+    f.controls.shippingLive = true;
+    assert.equal((await write('/api/create-checkout-session', body)).status, 503);
+    assert.equal(f.stripeCalls.filter(call => call.method === 'POST').length, 0);
+    f.controls.shippingLive = false;
   });
   await t.test('checkout pins approved cents/attempt metadata, stores before create and binds via SQL', async () => {
     const response = await write('/api/create-checkout-session', body); assert.equal(response.status, 200);
@@ -726,11 +740,106 @@ test('commerce HTTP: actual eleven-migration checkout, authoritative settlement 
     assert.equal(f.stripeCalls.length, before); assert.equal(f.rpcCalls.length, rpcs);
     assert.equal((await one('select count(*)::int n from webhook_events')).n, 0);
   });
-  const paidSession = () => Object.assign(f.controls.session, { status: 'complete', payment_status: 'paid', amount_total: 10290,
+  const paidSession = () => Object.assign(f.controls.session, { status: 'complete', payment_status: 'paid', amount_total: 10290, livemode: false, currency: 'usd',
+    client_reference_id: order.id,
     total_details: { amount_shipping: 750, amount_tax: 640, amount_discount: 0 },
-    payment_intent: { id: 'pi_fixture', latest_charge: { id: 'ch_fixture', outcome: { risk_level: 'normal' }, review: null } },
+    payment_intent: { id: 'pi_fixture', status: 'succeeded', livemode: false, currency: 'usd', amount: 10290, amount_received: 10290,
+      latest_charge: { id: 'ch_fixture', outcome: { risk_level: 'normal' }, review: null } },
     customer_details: { email: 'fixture@example.test' }, collected_information: { shipping_details: { name: 'Fixture Guest',
       address: { country: 'US', state: 'CA', postal_code: '90210', line1: '123 Example Street', city: 'Example' } } } });
+  await t.test('verified paid Stripe return confirms before webhook or supplier work; email token needs no cookie', async () => {
+    paidSession();
+    f.controls.intent = { id: 'pi_fixture', status: 'succeeded', livemode: false, amount: 10290, amount_received: 10290, currency: 'usd' };
+    const response = await app.request('/api/checkout-session?session_id=cs_test_database', { headers });
+    assert.equal(response.status, 200);
+    const { order: confirmation } = await response.json();
+    assert.equal(confirmation.paymentStatus, 'paid'); assert.equal(confirmation.totalCents, 10290);
+    assert.equal(confirmation.email, 'fixture@example.test'); assert.equal(confirmation.taxCents, 640);
+    assert.equal(confirmation.shippingAddress.line1, '123 Example Street');
+    assert.equal(confirmation.confirmationEmailStatus, null);
+    assert.equal(confirmation.fulfillmentStatus, 'not_started');
+    assert.equal((await one('select count(*)::int n from payments')).n, 0);
+    assert.equal((await one('select count(*)::int n from print_fulfillments')).n, 0);
+    assert.equal((await one('select status from gallery_orders')).status, 'pending');
+    const token = confirmationToken(order.id, randomUUID(), new Date().toISOString(),
+      { SESSION_HMAC_SECRET: 'fixture-only-session-hmac-at-least-32-characters' });
+    const linked = await app.request(`/api/orders/${order.id}`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(linked.status, 200); assert.ok(!JSON.stringify(await linked.json()).includes(token));
+    const invalid = await app.request(`/api/orders/${order.id}`, { headers: { 'x-order-confirmation-token': token + 'x' } });
+    assert.equal(invalid.status, 404);
+  });
+  await t.test('immediate paid return rejects mismatched, failed, missing and live PaymentIntent evidence without writes', async () => {
+    const good = structuredClone(f.controls.intent);
+    for (const change of [{ status: 'processing' }, { status: 'requires_payment_method' }, { id: 'pi_foreign' },
+      { amount: 1 }, { amount_received: 1 }, { currency: 'eur' }, { livemode: true }, { amount: undefined }]) {
+      paidSession(); f.controls.intent = { ...good, ...change };
+      const response = await app.request('/api/checkout-session?session_id=cs_test_database', { headers });
+      assert.equal(response.status, 200); const result = await response.json();
+      assert.equal(result.paymentStatus, 'pending'); assert.equal(result.order.paymentStatus, 'pending');
+      assert.equal(result.order.email, null); assert.equal(result.order.shippingAddress, null);
+      assert.equal(result.order.taxCents, null); assert.equal(result.amountTotal, 9650);
+    }
+    for (const change of [{ payment_intent: null }, { livemode: true }, { currency: 'eur' },
+      { client_reference_id: strangerId }, { metadata: { storefront: 'goodcompanyart', orderId: strangerId } }]) {
+      paidSession(); f.controls.intent = good; Object.assign(f.controls.session, change);
+      const result = await (await app.request('/api/checkout-session?session_id=cs_test_database', { headers })).json();
+      assert.equal(result.paymentStatus, 'pending'); assert.equal(result.order.shippingAddress, null);
+    }
+    f.controls.session.metadata = { storefront: 'goodcompanyart', orderId: order.id };
+    paidSession(); f.controls.intent = good;
+    f.controls.intentFailure = true;
+    const unavailable = await (await app.request('/api/checkout-session?session_id=cs_test_database', { headers })).json();
+    assert.equal(unavailable.paymentStatus, 'pending'); assert.equal(unavailable.order.shippingAddress, null);
+    f.controls.intentFailure = false;
+    f.controls.session.id = 'cs_test_foreign';
+    assert.equal((await app.request('/api/checkout-session?session_id=cs_test_database', { headers })).status, 404);
+    f.controls.session.id = 'cs_test_database';
+    assert.equal((await one('select count(*)::int n from payments')).n, 0);
+    assert.equal((await one('select count(*)::int n from print_fulfillments')).n, 0);
+    assert.equal((await one('select status from gallery_orders')).status, 'pending');
+  });
+  await t.test('live return requires active live key, explicit allow and production gates; both modes must match', async childTest => {
+    const good = { id: 'pi_fixture', status: 'succeeded', livemode: true, amount: 10290, amount_received: 10290, currency: 'usd' };
+    const live = await startApp(childTest, f.supabasePort, f.stripePort, true, {
+      APP_ENV: 'production', STRIPE_SECRET_KEY: 'rk_live_fixture_only', STRIPE_ALLOW_LIVE_PAYMENTS: 'true',
+      SUPABASE_URL: 'https://fixture.supabase.co', SUPABASE_ENV: 'production', FIXTURE_SUPABASE_PORT: String(f.supabasePort),
+    });
+    for (const [sessionMode, intentMode, expected] of [[true, true, 'paid'], [true, false, 'pending'],
+      [false, true, 'pending'], [false, false, 'pending']]) {
+      paidSession(); f.controls.session.livemode = sessionMode;
+      f.controls.intent = { ...good, livemode: intentMode };
+      const response = await live.request('/api/checkout-session?session_id=cs_test_database', { headers });
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.paymentStatus, expected); assert.equal(result.order.paymentStatus, expected);
+    }
+    for (const overrides of [{ STRIPE_ALLOW_LIVE_PAYMENTS: 'false' }, { APP_ENV: 'test', STRIPE_ALLOW_LIVE_PAYMENTS: 'true' }]) {
+      const disabled = await startApp(childTest, f.supabasePort, f.stripePort, true, {
+        STRIPE_SECRET_KEY: 'sk_live_fixture_only', ...overrides,
+      });
+      paidSession(); f.controls.session.livemode = true; f.controls.intent = good;
+      const result = await (await disabled.request('/api/checkout-session?session_id=cs_test_database', { headers })).json();
+      assert.equal(result.paymentStatus, 'pending'); assert.equal(result.order.email, null);
+    }
+    paidSession(); f.controls.intent = { ...good, livemode: false };
+    assert.equal((await one('select count(*)::int n from payments')).n, 0);
+    assert.equal((await one('select count(*)::int n from print_fulfillments')).n, 0);
+    assert.equal((await one('select status from gallery_orders')).status, 'pending');
+  });
+  await t.test('signed paid webhooks reject missing or failed PaymentIntent evidence before SQL settlement', async () => {
+    for (const change of [{ status: 'processing' }, { status: 'requires_payment_method' }, { livemode: true },
+      { amount: 1 }, { amount_received: 1 }, { currency: 'eur' }, { amount_received: undefined }]) {
+      paidSession(); Object.assign(f.controls.session.payment_intent, change);
+      const before = f.rpcCalls.length;
+      const response = await deliver(webhook(`evt_invalid_intent_${randomUUID()}`));
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).code, 'payment_verification_failed');
+      assert.equal(f.rpcCalls.length, before);
+      assert.equal((await one('select count(*)::int n from payments')).n, 0);
+      assert.equal((await one('select count(*)::int n from print_fulfillments')).n, 0);
+    }
+    paidSession();
+  });
   await t.test('authoritative amount mismatch fails actual SQL processing durably without fake success', async () => {
     paidSession(); f.controls.session.amount_subtotal = 1;
     const response = await deliver(webhook('evt_amount_mismatch')); assert.equal(response.status, 503);
@@ -769,6 +878,24 @@ test('commerce HTTP: actual eleven-migration checkout, authoritative settlement 
     assert.deepEqual(receipt.order.shippingAddress, { name: 'Fixture Guest', line1: '123 Example Street', line2: null,
       city: 'Example', state: 'CA', postalCode: '90210', country: 'US' });
     assert.doesNotMatch(JSON.stringify(receipt), /StoragePath|procurement|productionCost|supplierProductId|request_params|minimum_margin/);
+  });
+  await t.test('order HTTP reads actual communication schema: queued intent is not sent, provider acceptance is, bounce is not', async () => {
+    const get = async () => {
+      const response = await app.request(`/api/orders/${order.id}`, { headers });
+      assert.equal(response.status, 200); return (await response.json()).order;
+    };
+    assert.equal((await get()).confirmationEmailStatus, null);
+    await f.pg.query("update customer_communication_jobs set status='accepted' where order_id=$1 and kind='confirmation'", [order.id]);
+    assert.equal((await get()).confirmationEmailStatus, null);
+    const provider = randomUUID();
+    await f.pg.query("update customer_communication_jobs set provider_id=$2 where order_id=$1 and kind='confirmation'", [order.id, provider]);
+    for (const status of ['accepted','delivered','failed','bounced','complained','suppressed']) {
+      await f.pg.query("update customer_communication_jobs set status=$2 where order_id=$1 and kind='confirmation'", [order.id, status]);
+      const confirmation = await get();
+      assert.equal(confirmation.confirmationEmailStatus, ['accepted','delivered'].includes(status) ? 'sent' : 'failed');
+      assert.equal(confirmation.email, 'fixture@example.test');
+      assert.ok(!JSON.stringify(confirmation).includes(provider));
+    }
   });
   await t.test('receive/process RPC transport failures return safe 503 and processing retries use the real durable inbox', async () => {
     f.controls.receiveFailure = true;

@@ -3,7 +3,7 @@ import './product-catalog.js';
 export const sizes = globalThis.goodcompanyPrintSizes;
 export const PRINT_SPEC = Object.freeze({
   version: 'artelo-rgb-2026-02-v1',
-  processingVersion: 'goodcompany-pdf-v1',
+  processingVersion: 'goodcompany-pdf-v2',
   aspectRatio: '3:4',
   orientation: 'portrait',
   targetPpi: 300,

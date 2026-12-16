@@ -11,7 +11,7 @@ on the free plan, in Americas (`us-west-2`), with Data API enabled and automatic
 Project reference: `navlopvvtvpgbxhcdjyk`. The user explicitly authorized pausing
 `wallace-production` to free the slot. Dashboard status confirms it is paused; that app's
 database/API will be unavailable while paused. The personal project and already
-paused billing sandbox were not changed. No production Goodcompany project exists yet.
+paused billing sandbox were not changed. No production companion piece project exists yet.
 
 **Reset the new database password privately before use:** the dashboard-generated
 password appeared in browser automation output. Do not copy it into the app or

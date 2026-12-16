@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { getCart, mutateCart, claimCart, snapshotCheckout, expireCartCheckout, stripeLineItems } from '../cart.mjs';
+import { publicCatalog } from '../catalog.mjs';
 
 const session = { id: randomUUID() };
 const item = {
@@ -112,11 +113,16 @@ test('checkout output keeps server-only immutable paths; Stripe handles remainde
   assert.deepEqual(order.checkoutMetadata, { storefront: 'goodcompanyart', orderId: raw.id, gallery_order_id: raw.id, cart_id: cart.id, cart_revision: '1' });
   assert.equal(order.items[0].matConfiguration, item.matConfiguration);
   assert.equal(order.items[0].masterStoragePath, item.masterStoragePath);
-  const lines = stripeLineItems(order);
+  const lines = stripeLineItems(order, await publicCatalog(null));
   assert.deepEqual(lines.map(line => [line.price_data.unit_amount, line.quantity]), [[7300, 2], [7301, 1]]);
   assert.equal(lines.reduce((sum, line) => sum + line.quantity * line.price_data.unit_amount, 0), order.totalCents);
   assert.equal(lines[0].price_data.product_data.metadata.artwork_version_id, item.artworkVersionId);
   assert.equal(lines[0].price_data.product_data.metadata.cart_item_id, item.id);
+  assert.equal(lines[0].price_data.product_data.name, 'The Martini — framed pet artwork');
+  assert.equal(lines[0].price_data.product_data.description, '12 × 16 inch print · Natural oak frame.');
+  const digital = stripeLineItems({ ...order, items: [{ ...item, productId: 'character-1', frame: 'metal-gold', digitalAddon: true }] }, await publicCatalog(null));
+  assert.equal(digital[0].price_data.product_data.name, 'The Boop — framed pet artwork');
+  assert.equal(digital[0].price_data.product_data.description, '12 × 16 inch print · Gold metal frame · Digital copy included.');
   await assert.rejects(snapshotCheckout(db, session, { revision: 1 }), error => error.statusCode === 400);
   assert.throws(() => stripeLineItems({ ...order, totalCents: 1 }), /snapshot total/);
   assert.throws(() => stripeLineItems({ ...order, items: [{ ...item, quantity: 0 }] }), /snapshot/);

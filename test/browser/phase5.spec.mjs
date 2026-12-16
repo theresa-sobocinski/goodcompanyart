@@ -5,8 +5,16 @@ import { installOrdersFixture, fixtureOrderId } from './orders-fixture.mjs';
 test('privacy preferences persist and no third-party analytics runs without opt-in/configuration', async ({ page }) => {
   const thirdParty = [];
   page.on('request', request => { if (/posthog|facebook|resend|artelo/.test(request.url())) thirdParty.push(request.url()); });
+  await page.route('**/api/analytics/config', route => route.fulfill({ json: { enabled: true, metaEnabled: false } }));
   await page.goto('/');
   const dialog = page.getByRole('dialog', { name: 'Privacy preferences' });
+  await expect(page.getByRole('button', { name: 'Privacy preferences', exact: true })).toBeVisible();
+  await expect(dialog).not.toBeVisible();
+  expect(thirdParty).toEqual([]);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Privacy preferences', exact: true })).toBeVisible();
+  await expect(dialog).not.toBeVisible();
+  await page.getByRole('button', { name: 'Privacy preferences', exact: true }).click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Essential only' }).click();
   await expect(dialog).not.toBeVisible();
@@ -14,6 +22,19 @@ test('privacy preferences persist and no third-party analytics runs without opt-
   await expect(dialog).not.toBeVisible();
   await page.getByRole('button', { name: 'Privacy preferences' }).click();
   await expect(dialog).toBeVisible();
+  expect(thirdParty).toEqual([]);
+});
+
+test('disabled analytics hides the consent prompt and keeps the footer Privacy link', async ({ page }) => {
+  const thirdParty = [];
+  page.on('request', request => { if (/posthog|facebook/.test(request.url())) thirdParty.push(request.url()); });
+  await page.route('**/api/analytics/config', route => route.fulfill({ json: { enabled: false, metaEnabled: false } }));
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Privacy preferences' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Privacy preferences', exact: true })).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event('goodcompany:privacy-settings')));
+  await expect(page.getByRole('dialog', { name: 'Privacy preferences' })).toHaveCount(0);
   expect(thirdParty).toEqual([]);
 });
 

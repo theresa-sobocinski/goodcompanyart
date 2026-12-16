@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { executeArtworkJob, runGalleryWorkerOnce } from '../gallery-worker.mjs';
+import { sketchbookTemplate } from '../sketchbook-template.mjs';
+import { boopTemplate } from '../boop-template.mjs';
+import { createHash } from 'node:crypto';
 
 const png = await sharp({ create: { width: 12, height: 16, channels: 3, background: '#aabbcc' } }).png().toBuffer();
 const template = {
@@ -27,7 +30,7 @@ function failure(status) {
 
 // Full in-memory Supabase mock: no credentials, provider SDK calls or network.
 function mockClient(artworks = [job()], options = {}) {
-  const tables = { artworks: structuredClone(artworks), pet_photos: [
+  const tables = { artworks: structuredClone(artworks), pet_photos: options.photos ?? [
     { id: 'photo-1', validation_status: 'valid', processed_storage_path: 'processed/pet.jpg' },
   ] };
   const ledger = new Map(artworks.map(artwork => [artwork.id, { actual: null, spent: 0, reserved: 1 }]));
@@ -69,7 +72,7 @@ function mockClient(artworks = [job()], options = {}) {
         async download(path) {
           trace.push({ operation: 'download', bucket, path });
           if (options.downloadError) return { error: { message: 'Storage unavailable' } };
-          return { data: bucket === 'artworks' ? (options.reference ?? new Blob([png], { type: 'text/plain' })) : new Blob([png]), error: null };
+          return { data: bucket === 'artworks' ? (options.reference ?? new Blob([png], { type: 'text/plain' })) : new Blob([options.photoBytes?.[path] ?? png]), error: null };
         },
         async upload(path, contents, settings) {
           trace.push({ operation: 'upload', bucket, path, settings });
@@ -170,6 +173,32 @@ for (const format of ['jpeg', 'webp']) {
   });
 }
 
+test('changing the photo generates Boop from the new source with its approved white-background snapshot', async () => {
+  const changedPhoto = await sharp(png).jpeg().toBuffer();
+  const snapshot = { ...boopTemplate({ referencePath: 'references/approved.png',
+    referenceHash: createHash('sha256').update(png).digest('hex'), estimatedCost: 1 }), id: template.id };
+  const artwork = job('art-1', { pet_photo_id: 'photo-2', design_id: snapshot.design_id,
+    generation_model: snapshot.model, generation_parameters: snapshot });
+  const mock = mockClient([artwork], { photos: [
+    { id: 'photo-1', validation_status: 'valid', processed_storage_path: 'processed/old.jpg' },
+    { id: 'photo-2', validation_status: 'valid', processed_storage_path: 'processed/new.jpg' },
+  ], photoBytes: { 'processed/new.jpg': changedPhoto } });
+  let calls = 0;
+  await executeArtworkJob(artwork, dependencies(mock, async (bytes, design, model, approved) => {
+    calls++;
+    assert.deepEqual(bytes, changedPhoto);
+    assert.equal(design, 'character-1');
+    assert.equal(model, snapshot.model);
+    assert.equal(approved.normalization_background, '#FFFFFF');
+    assert.equal(approved.prompt_version, 'character-boop-v1');
+    return output();
+  }));
+  assert.equal(calls, 1);
+  assert.equal(mock.row.generation_status, 'ready');
+  assert.equal(mock.uploaded.size, 4);
+  assert.ok(!mock.trace.some(entry => entry.path === 'processed/old.jpg'));
+});
+
 test('legacy jobs and invalid snapshots fail closed before provider and settle zero', async () => {
   for (const overrides of [
     { template_id: null },
@@ -260,6 +289,33 @@ test('analytics failures never mutate a completed immutable artwork', async () =
   const mock = mockClient();
   await executeArtworkJob(job(), { ...dependencies(mock), record: async () => { throw new Error('Analytics offline'); } });
   assert.equal(mock.row.generation_status, 'ready');
+});
+
+test('style-first jobs verify immutable reference checksum before generation and normalize warm paper', async () => {
+  const snapshot = { ...sketchbookTemplate({ designId: 'sketchbook-1', referencePath: 'references/approved.png',
+    referenceHash: createHash('sha256').update(png).digest('hex'), referenceVersion: 'study-v1', estimatedCost: 0.2 }), id: template.id };
+  const artwork = job('art-1', { design_id: 'sketchbook-1', generation_model: snapshot.model, generation_parameters: snapshot });
+  const mock = mockClient([artwork]);
+  await executeArtworkJob(artwork, dependencies(mock, async (...args) => {
+    assert.equal(args[3].input_order, 'style-first');
+    return output();
+  }));
+  assert.equal(mock.row.generation_status, 'ready');
+  const wrong = job('art-1', { ...artwork, generation_parameters: { ...snapshot, reference_hashes: ['0'.repeat(64)] } });
+  const rejected = mockClient([wrong]);
+  await executeArtworkJob(wrong, dependencies(rejected, async () => assert.fail('No generation with changed reference bytes')));
+  assert.equal(rejected.row.error_code, 'reference_invalid');
+  assert.equal(rejected.row.retry_safe, false);
+});
+
+test('quota rejection is not mistaken for a transient 429 and persists provider request identity', async () => {
+  const mock = mockClient();
+  await executeArtworkJob(job(), dependencies(mock, async () => {
+    throw Object.assign(failure(429), { code: 'insufficient_quota', requestID: 'req-quota' });
+  }));
+  assert.equal(mock.row.retry_safe, false);
+  assert.equal(mock.row.error_code, 'provider_rejected');
+  assert.equal(mock.row.provider_request_id, 'req-quota');
 });
 
 test('worker schedules settled 429 on later cycles with exponential backoff and stops at three attempts', async () => {

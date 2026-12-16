@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { Script, runInNewContext } from 'node:vm';
 import { publicCatalog, catalogScript, resolveVariant, pixelDimensions } from '../catalog.mjs';
+import { publicFallback } from '../seo.mjs';
 
 const projectRoot = new URL('../', import.meta.url);
 const sharedSource = await readFile(new URL('product-catalog.js', projectRoot), 'utf8');
@@ -12,7 +13,8 @@ const inlineScript = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi
   .filter(match => !/\bsrc=/.test(match[1])).map(match => match[2]).join('\n');
 // Import the actual pure transform without loading Next's server-only guard.
 const storefrontModule = stripTypeScriptTypes((await readFile(new URL('lib/server/storefront.ts', projectRoot), 'utf8'))
-  .replace("import 'server-only';", ''));
+  .replace("import 'server-only';", '')
+  .replace("'../../seo.mjs'", JSON.stringify(new URL('seo.mjs', projectRoot).href)));
 const { transformStorefrontScript, storefrontSource } = await import(
   `data:text/javascript;base64,${Buffer.from(storefrontModule).toString('base64')}`);
 
@@ -52,7 +54,7 @@ test('shared definitions preserve approved legacy globals and all eight canonica
   assert.deepEqual(JSON.parse(JSON.stringify(context.goodcompanyPrintSizes)), {
     '9 × 12': { width: 9, height: 12, price: 69 },
     '12 × 16': { width: 12, height: 16, price: 89 },
-    '18 × 24': { width: 18, height: 24, price: 149 },
+    '18 × 24': { width: 18, height: 24, price: 139 },
   });
   const catalog = context.goodcompanyCatalog;
   assert.equal(catalog.defaultSize, '12x16');
@@ -83,6 +85,26 @@ test('offline marketing never verifies purchasing or supplier mappings and does 
     assert.equal(variant.priceVerified, false);
     assert.equal(variant.purchasingVerified, false);
     assert.equal(variant.supplierMappingVerified, false);
+  }
+});
+
+test('public catalog has exactly three sizes and eight frames at approved single-artwork prices', async () => {
+  const prices = { '9 × 12': 6900, '12 × 16': 8900, '18 × 24': 13900 };
+  const frames = ['oak', 'black', 'white', 'dark', 'metal-white', 'metal-black', 'metal-silver', 'metal-gold'].sort();
+  for (const db of [null, database(await rows())]) {
+    const catalog = await publicCatalog(db);
+    assert.equal(catalog.source, db ? 'database' : 'offline-marketing');
+    assert.deepEqual(Object.values(catalog.sizes).map(size => size.label).sort(), Object.keys(prices).sort());
+    assert.deepEqual(Object.keys(catalog.frameOptions).sort(), frames);
+    assert.equal(catalog.variants.length, 24);
+    for (const [size, price] of Object.entries(prices)) {
+      const variants = catalog.variants.filter(variant => variant.size === size);
+      assert.deepEqual(Array.from(variants, variant => variant.frame).sort(), frames);
+      for (const variant of variants) {
+        assert.equal(variant.currency, 'usd');
+        assert.equal(variant.priceCents, price, `${size}, ${variant.frame}`);
+      }
+    }
   }
 });
 
@@ -165,7 +187,8 @@ test('only current matching supplier verification approves purchasing and expose
     verification_status: 'verified', last_verified_at: '2026-01-01T00:00:00Z', verified_until: '2099-01-01T00:00:00Z',
     frame_outer_width_inches: '11', frame_outer_height_inches: '14', production_cost_cents: 1234,
     product_info: { paperType: 'Fixture matte paper', includeMats: false, printingMethod: 'Pigment',
-      glazingMaterial: 'Acrylic', hangingHardware: 'Fixture hanger', productionEstimate: 'Fixture estimate',
+      glazingMaterial: 'Acrylic', hangingHardware: 'Fixture hanger', framedReadyToHang: true, wallFixingsIncluded: false,
+      frameWidthInches: 0.75, frameDepthInches: 1.25, matSpecifications: 'Fixture mat', productionEstimate: 'Fixture estimate',
       shippingInformation: 'Fixture shipping', returnInformation: 'Fixture returns', secret: 'private-secret' } };
   const extras = { artelo_variant_mappings: [mapping], commerce_settings: { shipping_approved_at: '2026-01-01T00:00:00Z', shipping_approved_by: 'private-verifier' },
     commerce_bundle_prices: [{ size: row.size, frame_tier: 'wood', quantity: 2, price_cents: 12500, enabled: true, approved_at: '2026-01-01T00:00:00Z' }] };
@@ -179,6 +202,11 @@ test('only current matching supplier verification approves purchasing and expose
   assert.equal(catalog.variants[0].productSpecifications.physicalMatIncluded, false);
   assert.equal(catalog.variants[0].productSpecifications.frameOuterWidthInches, 11);
   assert.equal(catalog.variants[0].productSpecifications.paperType, 'Fixture matte paper');
+  assert.equal(catalog.variants[0].productSpecifications.frameWidthInches, 0.75);
+  assert.equal(catalog.variants[0].productSpecifications.frameDepthInches, 1.25);
+  assert.equal(catalog.variants[0].productSpecifications.matSpecifications, 'Fixture mat');
+  assert.equal(catalog.variants[0].productSpecifications.framedReadyToHang, true);
+  assert.equal(catalog.variants[0].productSpecifications.wallFixingsIncluded, false);
   assert.doesNotMatch(JSON.stringify(catalog), /private-|production_cost|supplier_product_id|verification_evidence/);
   await t.test('nested supplier paperType objects expose no nested costs in public catalog or browser output', async () => {
     const nestedMapping = { ...mapping, product_info: { ...mapping.product_info,
@@ -260,24 +288,30 @@ test('invalid database variants are excluded, not silently replaced by approved 
   assert.equal(catalog.purchasingVerified, false);
 });
 
-test('read-time transforms compile and preserve every embedded asset byte', async () => {
+test('read-time transforms compile, externalize only the hero and preserve other embedded assets', async () => {
   const transformed = transformStorefrontScript(inlineScript);
   assert.doesNotThrow(() => new Script(transformed));
+  const heroPattern = /"hero"\s*:\s*"data:image\/jpeg;base64,[^"]+"/g;
+  assert.equal([...inlineScript.matchAll(heroPattern)].length, 1);
+  const externalized = inlineScript.replace(heroPattern, '"hero":"/artwork/desktop-dog-no-mat-v1.webp"');
+  assert.match(transformed, /"hero":"\/artwork\/desktop-dog-no-mat-v1\.webp"/);
   const assets = script => [...script.matchAll(/data:image\/[^"'`\s)]+/g)].map(match => match[0]);
   assert.ok(assets(inlineScript).length > 10);
-  assert.deepEqual(assets(transformed), assets(inlineScript));
+  assert.equal(assets(externalized).length, assets(inlineScript).length - 1);
+  assert.deepEqual(assets(transformed), assets(externalized));
   assert.equal(transformed.slice(0, transformed.indexOf('const frameLabels=')),
-    inlineScript.slice(0, inlineScript.indexOf('const frameLabels=')));
+    externalized.slice(0, externalized.indexOf('const frameLabels=')));
   assert.doesNotMatch(transformed, /From \$89|in\. for \$69|Math\.floor\(x\/3\)\*48|for \$219/);
   assert.match(transformed, /const frameLabels=globalThis.goodcompanyCatalog.frameLabels;/);
   assert.match(transformed, /const frameGroups=globalThis.goodcompanyCatalog.frameGroups;/);
+  assert.doesNotMatch(transformed, /window\.goodcompanyStore=\{state,products,render,renderCart,toast\};render\(\);/);
   const result = await storefrontSource();
   assert.equal(result.script, transformed);
   const originalStyles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(match => match[1]).join('\n');
   assert.equal(result.styles, originalStyles);
   const originalMarkup = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)[1]
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-  assert.equal(result.markup, originalMarkup);
+  assert.equal(result.markup, originalMarkup.replace('<main id="app"></main>', `<main id="app">${publicFallback}</main>`));
 });
 
 test('hero pairs an original pet photo with lifestyle artwork and labels sample imagery', () => {
@@ -325,10 +359,26 @@ test('source drift fails precisely instead of performing a broad destructive rep
   }
 });
 
-test('gallery FAQ uses the existing sizePrices and has no independent numeric prices', async () => {
+test('gallery FAQ uses the shared current questions and dynamic shipping without independent retail prices', async () => {
   const gallery = await readFile(new URL('gallery-client.js', projectRoot), 'utf8');
-  const faq = gallery.slice(gallery.indexOf('  infoCopy.FAQ ='), gallery.indexOf('  infoCopy.Privacy ='));
-  assert.match(faq, /Object.entries\(sizePrices\)/);
-  assert.doesNotMatch(faq, /\$\d+/);
+  const helpers = gallery.slice(gallery.indexOf('  function shippingPolicyCopy()'), gallery.indexOf('  home = function ()'));
+  const assignment = gallery.match(/^  infoCopy\.FAQ = .*;$/m)?.[0];
+  assert.match(assignment, /storefrontFaq\(\)\.map/);
+  assert.doesNotMatch(helpers, /\$\d+/);
+  const settings = { standardShippingCents: 1745, freeShippingThresholdCents: 12345 };
+  const context = { catalog: () => ({ settings }), infoCopy: {},
+    centsValid: value => Number.isSafeInteger(value) && value >= 0,
+    cartMoney: value => '$' + (value / 100).toFixed(2) };
+  runInNewContext(`${helpers}\n${assignment}\nglobalThis.questions = storefrontFaq().map(([question]) => question);`, context);
+  assert.deepEqual(Array.from(context.questions), [
+    'Can I see my artwork before purchasing?', 'What kind of photo should I upload?',
+    'Does my artwork come framed and ready to hang?', 'When will my order arrive?',
+    'How much does shipping cost?', 'Do you ship internationally?', 'What is your return policy?',
+  ]);
+  assert.equal(context.infoCopy.FAQ.length, 7);
+  assert.match(context.infoCopy.FAQ[4], /Standard shipping is \$17\.45\. Orders of \$123\.45 or more ship free/);
+  settings.standardShippingCents = null;
+  runInNewContext(assignment, context);
+  assert.match(context.infoCopy.FAQ[4], /Shipping costs are shown in your bag when available/);
   assert.doesNotThrow(() => new Script(gallery));
 });

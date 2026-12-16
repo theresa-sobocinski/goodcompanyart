@@ -36,6 +36,15 @@ function fixture() {
     storage: { from(bucket) { assert.equal(bucket, 'pet-photos'); return storage; } },
     rpc(name, args) {
       calls.push(['rpc', name, args]);
+      if (name === 'recover_expired_photo_uploads') {
+        if (state.recoveryError) return { error: { message: 'recovery failed' } };
+        const row = state.receipt, now = new Date().toISOString();
+        if (row.status === 'processing' && row.expires_at < now && row.lease_until && row.lease_until < now) {
+          row.status = 'failed'; row.lease_until = null;
+          return { data: 1 };
+        }
+        return { data: 0 };
+      }
       assert.equal(name, 'claim_photo_upload');
       return { async single() {
         if (state.claimError) return { error: { message: state.claimError } };
@@ -222,7 +231,7 @@ test('a superseded lease cannot complete, fail or delete staging owned by a newe
   }
 });
 
-test('cleanup is bounded, deletes expired pending/failed only, and removes storage before receipts', async () => {
+test('cleanup is bounded, fences expired processors, and removes storage before receipts', async () => {
   for (const status of ['pending', 'failed']) {
     const { db, state, calls } = fixture(); state.receipt.status = status;
     state.receipt.expires_at = new Date(Date.now() - 1000).toISOString();
@@ -236,6 +245,33 @@ test('cleanup is bounded, deletes expired pending/failed only, and removes stora
     assert.equal(await cleanupDirectUploads(db, checked), 0);
     assert.ok(!calls.some(call => call[0] === 'remove'));
   }
+});
+
+test('cleanup recovers crashed uploads only after capability and lease expiry', async () => {
+  for (const [capabilityExpired, leaseExpired] of [[true, true], [true, false], [false, true]]) {
+    const { db, state, calls } = fixture();
+    state.receipt.status = 'processing';
+    state.receipt.expires_at = new Date(Date.now() + (capabilityExpired ? -60000 : 60000)).toISOString();
+    state.receipt.lease_until = new Date(Date.now() + (leaseExpired ? -60000 : 60000)).toISOString();
+    const recoverable = capabilityExpired && leaseExpired;
+    assert.equal(await cleanupDirectUploads(db, checked), recoverable ? 1 : 0);
+    assert.equal(calls.some(call => call[0] === 'remove'), recoverable);
+    assert.equal(state.receipt.status, recoverable ? 'failed' : 'processing');
+    assert.equal(calls[0][1], 'recover_expired_photo_uploads');
+  }
+});
+
+test('cleanup fails closed when recovery is unavailable and retains fenced receipts on storage failure', async () => {
+  const { db, state, calls } = fixture();
+  state.receipt.status = 'processing';
+  state.receipt.expires_at = state.receipt.lease_until = new Date(Date.now() - 60000).toISOString();
+  state.recoveryError = true;
+  await assert.rejects(cleanupDirectUploads(db, checked), /recovery failed/);
+  assert.ok(!calls.some(call => call[0] === 'remove'));
+  state.recoveryError = false; state.removeError = true;
+  await assert.rejects(cleanupDirectUploads(db, checked), /remove failed/);
+  assert.equal(state.receipt.status, 'failed');
+  assert.ok(!calls.some(call => call[1] === 'delete'));
 });
 
 test('cleanup preserves receipt after storage failure and refuses untrusted paths', async () => {

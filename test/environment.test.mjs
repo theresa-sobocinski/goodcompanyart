@@ -168,6 +168,7 @@ test('Artelo dev/preview adapters are deterministic mocks and never fetch, even 
     {}, { APP_ENV: 'development', ARTELO_MODE: 'test' }, { APP_ENV: 'test', ARTELO_MODE: 'test' },
     { ...live, VERCEL_ENV: 'preview' }, { ...live, VERCEL_ENV: 'development' },
     { NODE_ENV: 'production', ARTELO_MODE: 'live' }, { VERCEL_ENV: 'production', ARTELO_MODE: 'test' },
+    { APP_ENV: 'production', VERCEL_ENV: 'production', ARTELO_API_KEY: 'fixture-only' },
   ]) assert.equal(child(source, env), 'ok');
 });
 

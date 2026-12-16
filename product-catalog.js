@@ -3,7 +3,7 @@
   const sizes = Object.freeze({
     '9 × 12': Object.freeze({ width: 9, height: 12, price: 69 }),
     '12 × 16': Object.freeze({ width: 12, height: 16, price: 89 }),
-    '18 × 24': Object.freeze({ width: 18, height: 24, price: 149 }),
+    '18 × 24': Object.freeze({ width: 18, height: 24, price: 139 }),
   });
   root.goodcompanyPrintSizes = sizes;
   const frameOptions = Object.freeze(Object.fromEntries([
@@ -23,6 +23,9 @@
     [label, Object.freeze({ key: `${spec.width}x${spec.height}`, label, width: spec.width, height: spec.height,
       ...dimensions })])));
   const frameLabels = Object.freeze(Object.fromEntries(Object.entries(frameOptions).map(([key, frame]) => [key, frame.label])));
+  const designNames = Object.freeze({ 'character-0': 'The Belly', 'character-1': 'The Boop',
+    'oil-0': 'The Martini', 'oil-2': 'The Portrait', 'lifestyle-0': 'The Bath',
+    'sketchbook-0': 'The Ink', 'sketchbook-1': 'The Study', 'sketchbook-2': 'The Rouge' });
   const frameGroups = Object.freeze(['Oak', 'Metal'].map(name => Object.freeze({ name,
     items: Object.freeze(Object.values(frameOptions).filter(frame => frame.group === name)
       .map(frame => Object.freeze([frame.key, frame.shortLabel]))) })));
@@ -31,7 +34,7 @@
       priceCents: spec.price * 100, currency: 'usd', available: false, priceVerified: false,
       purchasingVerified: false, supplierMappingVerified: false }))));
   root.goodcompanyCatalog = Object.freeze({ defaultSize: '12x16', defaultFrame: 'oak', currency: 'usd',
-    dimensions, sizes: catalogSizes, frameOptions, frameLabels, frameGroups, variants,
+    dimensions, sizes: catalogSizes, frameOptions, frameLabels, frameGroups, designNames, variants,
     source: 'offline-marketing', purchasingVerified: false, supplierMappingVerified: false,
     settings: Object.freeze({ galleryThreePriceCents: null, duoTwoPriceCents: null,
       digitalAddonPriceCents: null, standardShippingCents: null, freeShippingThresholdCents: null }),

@@ -20,7 +20,8 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
   const sessions = [{ id: ownerId, token_hash: createHash('sha256').update(token).digest('hex'), cart: [], active_pet_id: null, expires_at: '2099-01-01T00:00:00Z' }];
   const tables = { guest_sessions: sessions, pets: [{ id: photoId, session_id: ownerId, name: 'Pet' }],
     pet_photos: [{ id: photoId, pet_id: photoId, session_id: ownerId, thumbnail_storage_path: `thumbnails/${ownerId}/photo.webp`, validation_status: 'valid' }],
-    artworks: [{ id: artId, pet_id: photoId, pet_photo_id: photoId, session_id: ownerId, design_id: 'oil-0', preview_storage_path: `previews/${ownerId}/art.webp`, generation_status: 'ready' }], favorites: [],
+    artworks: [{ id: artId, pet_id: photoId, pet_photo_id: photoId, session_id: ownerId, design_id: 'character-1', prompt_version: 'character-boop-v1', preview_storage_path: `previews/${ownerId}/art.webp`, generation_status: 'ready',
+      generation_parameters: { base_prompt: 'SECRET PROMPT' }, provider_request_id: 'private-provider-id', master_storage_path: 'private/master.png' }], favorites: [],
     personalization_settings: [{ singleton: true, initial_previews: 3, additional_previews: 6, regenerations: 2,
       initial_design_ids: ['oil-0','character-0','sketchbook-0'] }],
     artwork_templates: ['oil-0','character-0','sketchbook-0','oil-1'].map(design_id => ({
@@ -59,7 +60,9 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
       sessions.push(session); return response.end(JSON.stringify(session));
     }
     const rows = (tables[table] || []).filter(row => [...url.searchParams].every(([key, value]) => !value.startsWith('eq.') || String(row[key]) === value.slice(3)));
-    response.end(JSON.stringify(rows));
+    const columns = url.searchParams.get('select');
+    const projected = columns && columns !== '*' ? rows.map(row => Object.fromEntries(columns.split(',').filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]))) : rows;
+    response.end(JSON.stringify(projected));
   });
   storage.listen(0, '127.0.0.1'); await once(storage, 'listening');
   const probe = createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
@@ -80,6 +83,10 @@ test('HTTP API issues secure guest identifiers and denies cross-session photos a
     const ownerGallery = await owner.json();
     assert.equal(ownerGallery.photos.length, 1);
     assert.equal(ownerGallery.artworks.length, 1);
+    assert.equal(ownerGallery.artworks[0].design_id, 'character-1');
+    assert.equal(ownerGallery.artworks[0].prompt_version, 'character-boop-v1');
+    assert.ok(ownerGallery.artworks[0].previewUrl);
+    assert.doesNotMatch(JSON.stringify(ownerGallery), /SECRET|private-provider|generation_parameters|master_storage_path/);
     assert.equal(ownerGallery.personalization.generationReady, false);
     assert.equal(signedPaths.length, 2);
     const malformedPhoto = await fetch(`${origin}/api/gallery/photos`, { method: 'POST',
