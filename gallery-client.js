@@ -858,6 +858,7 @@
   }
   function discardOwner() {
     creationProgress = null;
+    previewFrames.clear();
     snapshot = { pets: [], photos: [], artworks: [], cart: [] };
     state.pet = null; state.cart = []; state.page = 'home'; state.current = null;
     favoriteOnly = false; checkoutIdentity = null; canonicalCart = undefined;
@@ -1385,6 +1386,9 @@
       if (photo) designPhotoIds[designId] = photo.id;
       if (photo) selectedPhotoIds[photo.pet_id] = photo.id;
       state.pet = photo ? petView(photo.pet_id, photo.pet_photo_id) : null;
+      if (photo && previewFrames.has(`${photo.id}:${designId}`)) {
+        state.frame = previewFrames.get(`${photo.id}:${designId}`);
+      }
     }
     if (state.pet || ['gallery','set','order'].includes(state.page)) window.goodcompanyAnalytics?.sensitive();
     if (state.pet) state.pet = petView(state.pet.id);

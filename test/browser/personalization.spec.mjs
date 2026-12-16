@@ -220,6 +220,35 @@ test('artwork selection shows loading before generation responds and frame chang
   expect(calls.generates).toEqual([{ photoId, designId: 'oil-0' }]);
 });
 
+test('each new design requires its own frame choice and catalog cards stay examples', async ({ page }) => {
+  const { gallery, calls, addPhoto } = await fixture(page, { populated: false, artworkSets: false });
+  addPhoto();
+  await visit(page);
+  await page.locator('#home-artwork [data-product="oil-0"]').first().click();
+  expect(calls.generates).toHaveLength(0);
+  await page.locator('[data-frame="black"]').click();
+  await expect.poll(() => calls.generates.length).toBe(1);
+  Object.assign(gallery.artworks[0], { generation_status: 'ready', prompt_version: 'lifestyle-martini-v1' });
+  await page.evaluate(() => window.goodcompanyGallery.refresh());
+  await expect(page.locator('.gc-product-scene > .gc-product-print [data-generated-preview]')).toHaveCount(1);
+  await page.locator('button.wordmark').click();
+  await expect(page.locator('#home-artwork [data-generated-preview]')).toHaveCount(0);
+  await page.locator('#home-artwork [data-product="sketchbook-0"]').first().click();
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Choose your frame');
+  expect(calls.generates).toHaveLength(1);
+  await expect(page.locator('[data-frame][aria-pressed="true"]')).toHaveCount(0);
+  await page.locator('[data-frame="white"]').click();
+  await expect.poll(() => calls.generates.length).toBe(2);
+  expect(calls.generates).toEqual([{ photoId, designId: 'oil-0' }, { photoId, designId: 'sketchbook-0' }]);
+  await expect(page.locator('.gc-product-scene > .gc-product-print .frame')).toHaveClass(/white/);
+  await expect(page.locator('section > .products [data-generated-preview]')).toHaveCount(0);
+  await page.locator('button.wordmark').click();
+  await page.locator('#home-artwork [data-product="oil-0"]').first().click();
+  await expect(page.locator('[data-frame="black"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.gc-product-scene > .gc-product-print .frame')).toHaveClass(/black/);
+  expect(calls.generates).toHaveLength(2);
+});
+
 test('framed artwork prices match approved size pricing across all finishes', async ({ page }) => {
   await fixture(page, { populated: false, bath: true });
   await visit(page);
