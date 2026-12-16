@@ -88,9 +88,9 @@ site at both 1440 and 390 pixels, without creating a cart or order:
 2. Select 18 × 24: checkbox becomes unchecked.
 3. Check it again and select the gold metal frame: checkbox becomes unchecked.
 
-The existing [digital upsell regression](../test/browser/commerce.spec.mjs) fails
-on both desktop and mobile against current local source too. Resolve this before
-offering the paid add-on; a user should not silently lose an explicit choice.
+The existing [digital upsell regression](../test/browser/commerce.spec.mjs) had
+failed on both desktop and mobile against the prior local source. It now passes;
+the fix preserves the per-design checkbox selection through size/frame rerendering.
 
 One fresh www probe also returned HTTP 403 from the analytics-context endpoint;
 the main browsing flow remained functional. Reproduce and assess canonical-origin
@@ -136,3 +136,49 @@ Existing servers were preserved: the normal test port was already occupied, so
 tests used a separate ignored configuration and port 4491. No application source
 was changed. Local terminal logs are retained under /tmp with the companion-launch
 prefix; they are test diagnostics, not production monitoring.
+
+## Controlled sandbox purchase follow-up
+
+The user selected “keep paid infrastructure off” and “not yet—keep approvals
+blocked.” The one controlled end-to-end sandbox purchase was therefore completed
+with a synthetic local bag fixture, the real Stripe test API, and the actual signed
+sandbox webhook/confirmation handlers. It was not a live business checkout.
+
+Verified result:
+
+- Exactly one test Checkout Session was created: $104.00 total, test mode only.
+- A test card payment completed once; the PaymentIntent and charge succeeded in
+  test mode for $104.00.
+- The actual Stripe completion event was delivered over the localhost listener,
+  signature-verified, and matched the authoritative Checkout Session event.
+- The confirmation showed The Boop, 12 × 16, Natural oak, quantity 1 and the digital
+  copy. It refreshed successfully at desktop and mobile sizes without overflow.
+- The bag and checkout retained the test state. There were zero supplier orders,
+  application email sends, production database writes or manufacturing actions.
+- The test runtime was stopped after verification. No live fulfillment, email or
+  production gate was changed.
+
+This certifies the isolated sandbox chain and digital-copy UI. It does not certify
+AI generation, real customer email delivery, supplier manufacturing, physical
+print quality, production database activation or real paid commerce.
+
+## Digital-copy fix
+
+The opt-in/opt-out bug was fixed by retaining `digitalSelections` by design ID
+when the product checkbox changes. The fix passed desktop and mobile browser
+regression checks for size/frame changes and for clearing a previous opt-in.
+
+## Fail-closed readiness inspection
+
+Added `npm run check:launch`. It is an explicit development read-only inspection
+that reports live-gate status and database approval counts without writing rows or
+fabricating approval dates. The current inspected result remains blocked:
+
+- variants: 24
+- supplier mappings: 0
+- production-cost approvals: 0
+- shipping approvals: 0
+- complete cost assumptions: 0
+
+It also continues to classify physical samples/master quality, offsite restore,
+worker heartbeat/alert delivery and live payment/customer delivery as unverified.
