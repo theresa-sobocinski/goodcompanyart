@@ -631,3 +631,25 @@ header>*{min-width:0}
  .upload-modal .drop img{max-height:200px}
  .hero-copy{padding-block:32px}
 }
+
+/* Simplified upload modal: one drop zone, a hint line and a privacy note. */
+.upload-modal.upload-simple{width:min(520px,calc(100% - 24px));padding:32px 30px 24px}
+.upload-simple h2{font-size:28px;letter-spacing:-.03em;margin:0 0 10px}
+.upload-simple .upload-lede{margin:0 0 24px;color:var(--muted);font-size:16px}
+.upload-simple .drop{aspect-ratio:auto;min-height:230px;padding:28px 20px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;cursor:default;background:var(--paper);border:1px dashed #b9b8b3}
+.upload-simple .drop.drag{background:#dfebe3}
+.upload-simple .drop img{width:auto;height:auto;max-width:100%;max-height:240px;object-fit:contain}
+.upload-simple .drop-icon{display:grid;place-items:center;color:var(--muted)}
+.upload-simple .drop-icon svg{width:26px;height:26px;stroke-width:1.5}
+.upload-simple .drop .primary{min-height:50px;padding:0 36px;font-size:17px;font-weight:600;border-radius:0}
+.upload-simple .drop-or{color:var(--muted);font-size:16px}
+.upload-simple .drop-formats{color:var(--muted);font-size:14px}
+.upload-simple #changePhoto{display:block;margin:12px auto 0;font-size:14px}
+.upload-simple .upload-tip{display:flex;gap:10px;align-items:center;margin:16px 0;color:var(--muted);font-size:15px}
+.upload-simple .upload-tip svg{flex:none;width:20px;height:20px;stroke-width:1.5}
+.upload-simple .upload-privacy{display:flex;gap:10px;align-items:center;justify-content:center;margin:20px 0 0;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+.upload-simple .upload-privacy svg{flex:none;width:18px;height:18px;stroke-width:1.5}
+.upload-simple #generate{min-height:50px}
+.upload-simple [hidden]{display:none!important}
+.upload-simple .upload-status:empty,.upload-simple .error:empty,.upload-simple .upload-warning:empty{display:none}
+@media(max-width:700px){.upload-modal.upload-simple{padding:26px 18px 20px}.upload-simple .drop{min-height:200px;padding:22px 14px}}
