@@ -1750,7 +1750,7 @@
     $('#uploadInner').setAttribute('role', 'dialog');
     $('#uploadInner').setAttribute('aria-modal', 'true');
     $('#uploadInner').setAttribute('aria-labelledby', 'uploadTitle');
-    $('#uploadInner').innerHTML = `<button class="close" data-close="upload" aria-label="Close upload">&#215;</button><h2 id="uploadTitle">Meet your new muse.</h2><p>Upload a photo of your pet and see them transformed into personalized fine art.</p><div class="upload-grid"><div><label class="drop" id="drop" for="file"></label><input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif" hidden><div class="upload-photo-actions"><button class="link" id="replacePhoto">Replace photo</button><button class="link" id="removePhoto">Remove photo</button><button class="upload-camera" id="takePhoto" title="Take a photo" aria-label="Take a photo"><i data-lucide="camera" aria-hidden="true"></i><span>Camera</span></button><input type="file" id="camera" accept="image/*" capture="environment" hidden></div><ul class="upload-guidance"><li>Use a clear, well-lit photo.</li><li>Make sure your pet's face is visible.</li><li>Avoid blurry photos and heavy filters.</li><li>Include one pet per photo.</li></ul></div><div><label class="label" for="petName">Pet name (optional)</label><input class="field" id="petName" maxlength="80" placeholder="e.g. Miso"><button class="primary full" id="generate" disabled>Preview artwork</button><div class="upload-status" id="uploadStatus" role="status" aria-live="polite"></div><div class="upload-warning" id="uploadWarning"></div><div class="error" id="uploadError" role="alert"></div><p class="small">No purchase necessary. Your photo is kept private.</p></div></div>`;
+    $('#uploadInner').innerHTML = `<button class="close" data-close="upload" aria-label="Close upload">&#215;</button><h2 id="uploadTitle">Meet your new muse.</h2><p>Upload a photo of your pet and see them transformed into personalized fine art.</p><div class="upload-grid"><div><label class="drop" id="drop" for="file"></label><input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif" hidden><div class="upload-photo-actions"><button class="link" id="replacePhoto">Replace photo</button><button class="link" id="removePhoto">Remove photo</button><button class="upload-camera" id="takePhoto" title="Take a photo" aria-label="Take a photo"><i data-lucide="camera" aria-hidden="true"></i><span>Camera</span></button><input type="file" id="camera" accept="image/*" capture="environment" hidden></div><ul class="upload-guidance"><li>Use a clear, well-lit photo.</li><li>Make sure your pet's face is visible.</li><li>Avoid blurry photos and heavy filters.</li><li>Include one pet per photo.</li></ul></div><div><button class="primary full" id="generate" disabled>Preview artwork</button><div class="upload-status" id="uploadStatus" role="status" aria-live="polite"></div><div class="upload-warning" id="uploadWarning"></div><div class="error" id="uploadError" role="alert"></div><p class="small">No purchase necessary. Your photo is kept private.</p></div></div>`;
     if (modalContext.page === 'set') {
       $('#uploadTitle').textContent = 'Personalize your gallery set';
       $('#uploadInner > p').textContent = 'Upload one photo to preview all ' + setQuantity + ' designs in your set.';
@@ -1826,7 +1826,7 @@
         if (snapshot.personalization?.directUploads === true) {
           // Keep the receipt on this file: a completion retry must not PUT again.
           const mimeType = pendingFile.type || ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' })[pendingFile.name.split('.').at(-1).toLowerCase()];
-          pendingFile.uploadReceipt ||= await api('/uploads', { size: pendingFile.size, mimeType, petName: $('#petName').value.trim() });
+          pendingFile.uploadReceipt ||= await api('/uploads', { size: pendingFile.size, mimeType, petName: ($('#petName')?.value || '').trim() });
           const receipt = pendingFile.uploadReceipt;
           if (!receipt.uploaded) {
             const response = await fetch(receipt.uploadUrl, { method: 'PUT', headers: { 'content-type': mimeType, 'x-upsert': 'false' }, body: pendingFile });
@@ -1836,7 +1836,7 @@
           $('#uploadStatus').textContent = 'Processing photo';
           photo = await api('/uploads/complete', { uploadId: receipt.uploadId });
         } else {
-          photo = await api(`/photos?name=${encodeURIComponent($('#petName').value.trim())}`, pendingFile);
+          photo = await api(`/photos?name=${encodeURIComponent(($('#petName')?.value || '').trim())}`, pendingFile);
         }
         pendingFile.photoId = photo.photoId;
         $('#uploadStatus').textContent = 'Processing photo';
