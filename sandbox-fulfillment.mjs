@@ -7,6 +7,7 @@ import { renderPrintFile, validatePrintFile, loadPrintProfile, sha256 } from './
 import { arteloDesign, validateArteloProcessedDimensions } from './artelo.mjs';
 import { arteloProductInfo } from './artelo-manufacturing.mjs';
 import { printGeometry } from './print-spec.mjs';
+import { upscaleMaster, upscalerConfig, UpscaleFidelityError, UPSCALE_SCALE } from './print-upscale.mjs';
 
 const check = (value, code) => { if (!value) throw new Error(code); };
 const timestamp = () => new Date().toISOString();
@@ -92,8 +93,16 @@ export async function runSandboxFulfillmentOnce({ client, env = process.env, sto
         'sandbox_purchased_artwork_mismatch');
       const master = await download(bucket, item.masterStoragePath);
       check(sha256(master) === item.masterHash, 'sandbox_master_checksum_failed');
-      const print = await renderPrintFile(master, item.size, color);
-      check(print.sourceWidth === item.width && print.sourceHeight === item.height, 'sandbox_master_dimensions_failed');
+      // Same print-time upscaling as live orders: exact purchased image, 4x, held if it drifts from the preview.
+      const upscaling = upscalerConfig(env);
+      let upscale = null;
+      if (upscaling.enabled) {
+        try { upscale = await upscaleMaster(master, upscaling); }
+        catch (error) { throw new Error(error instanceof UpscaleFidelityError ? 'sandbox_upscale_changed_artwork' : 'sandbox_upscale_failed'); }
+      }
+      const scale = upscale ? UPSCALE_SCALE : 1;
+      const print = await renderPrintFile(upscale ? upscale.master : master, item.size, color);
+      check(print.sourceWidth === item.width * scale && print.sourceHeight === item.height * scale, 'sandbox_master_dimensions_failed');
       const exact = await validatePrintFile(print.bytes, item.size, color);
       check(exact.hash === print.hash && exact.fileSize === print.fileSize && exact.effectivePpi === 300, 'sandbox_print_validation_failed');
       // Also validate the precise central no-mat/pins/assembly/standard frame configuration.
@@ -101,7 +110,8 @@ export async function runSandboxFulfillmentOnce({ client, env = process.env, sto
       const existing = job.files.find(file => file.itemId === item.id);
       check(!existing || (existing.hash === print.hash && existing.artworkVersionId === item.artworkVersionId), 'sandbox_print_snapshot_changed');
       const file = existing || { itemId: item.id, artworkVersionId: item.artworkVersionId, hash: print.hash, fileSize: print.fileSize,
-        geometry: print.geometry, sourcePpi: print.sourcePpi, qualityFlags: print.qualityFlags,
+        geometry: print.geometry, sourcePpi: print.sourcePpi / scale, qualityFlags: upscale ? ['ai_upscaled_4x'] : print.qualityFlags,
+        ...(upscale ? { upscale: { method: upscale.method, upscaledPixels: [upscale.width, upscale.height], upscaledPpi: print.sourcePpi, fidelity: upscale.fidelity } } : {}),
         storagePath: `goodcompany-sandbox-orders/${job.id}/${item.id}/${print.hash}.pdf`, validation: exact };
       prepared.push({ item, print, file });
     }

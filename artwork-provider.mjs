@@ -4,6 +4,13 @@ import { integrationAllowed } from './environment.mjs';
 import { templatePrompt, PET_SUBJECT_SELECTION } from './artwork-templates.mjs';
 
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0, timeout: 180_000 }) : null;
+// The approved templates request 2:3 (1024x1536), which the print pipeline then pads to 3:4 with
+// off-white side bars. With ARTWORK_EXACT_3X4=1 the same portrait request is made at exactly 3:4
+// (1152x1536; both edges are multiples of 16), so no padding is needed. Off by default.
+export function generationSize(template) {
+  return template.size === '1024x1536' && process.env.ARTWORK_EXACT_3X4 === '1' ? '1152x1536' : template.size;
+}
+
 export const QUALITY_MESSAGES = {
   blurry: "This photo is a little blurry. Try a clearer one so we can capture your pet's details.",
   multiple_pets: 'We spotted more than one pet. We’ll use the most prominent dog (or pet) with a visible face for your portrait. For a specific pet, upload a photo of just them.',
@@ -82,7 +89,7 @@ export async function generatePetArtwork(bytes, designId, model, template, refer
   else images.unshift(subject);
   const result = await client.images.edit({
     model: template.model, image: images, prompt,
-    size: template.size, quality: template.quality, output_format: 'png', n: 1,
+    size: generationSize(template), quality: template.quality, output_format: 'png', n: 1,
     ...(template.generation_prompt != null ? { background: 'opaque' } : {}),
   });
   if (!result.usage || result.data?.length !== 1 || !result.data[0]?.b64_json) {

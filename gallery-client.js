@@ -168,7 +168,7 @@
       <div class="gc-home-filters" role="group" aria-label="Filter artwork by art style">${['All',...allStyles].map(style => `<button type="button" data-home-style="${esc(style)}" aria-pressed="${filter === style}">${esc(style === 'All' ? 'All artwork' : style)}</button>`).join('')}</div>
       <div class="gc-home-artwork-grid">${visible.map(product => {
         const visual = stage(product, null, 'oak');
-        return `<article class="gc-home-artwork-card"><button type="button" class="gc-home-artwork-link" data-product="${esc(product.id)}" aria-label="${esc(product.name)}, ${esc(product.cat)}${price.text ? ', ' + esc(price.text) : ''}">${visual}<div class="gc-home-card-meta"><strong>${esc(product.name)}</strong>${price.text ? `<span class="gc-home-card-price">${esc(price.text)}</span>` : ''}</div><div class="gc-home-card-style">${esc(product.cat)}</div></button><button type="button" class="outline gc-home-personalize" data-product="${esc(product.id)}">Personalize</button></article>`;
+        return `<article class="gc-home-artwork-card"><button type="button" class="gc-home-artwork-link" data-product="${esc(product.id)}" aria-label="${esc(product.name)}, ${esc(product.cat)}${price.text ? ', ' + esc(price.text) : ''}">${visual}<div class="gc-home-card-meta"><strong>${esc(product.name)}</strong>${price.text ? `<span class="gc-home-card-price">${esc(price.text)}</span>` : ''}</div><div class="gc-home-card-style">${esc(product.cat)}</div></button><button type="button" class="outline gc-home-personalize" data-product="${esc(product.id)}" data-personalize>Personalize</button></article>`;
       }).join('')}</div>
       ${price.estimated ? '<p class="gc-home-preview-price">Catalog preview pricing · purchasing opens after supplier verification.</p>' : ''}
       ${all.length > 6 ? `<div class="gc-home-more"><button type="button" class="outline" data-home-more aria-expanded="${homeShowAll}">${homeShowAll ? 'Show fewer designs' : 'View all ' + all.length + ' designs'} <span aria-hidden="true">${homeShowAll ? '↑' : '→'}</span></button></div>` : ''}
@@ -197,6 +197,18 @@
     const threshold = settings.freeShippingThresholdCents;
     if (!centsValid(rate) || !centsValid(threshold)) return 'Shipping costs are shown in your bag when available.';
     return `Standard shipping is ${cartMoney(rate)}. Orders of ${cartMoney(threshold).replace(/\.00$/, '')} or more ship free.`;
+  }
+  // Product-page shipping line: what this print costs to ship and how close it is to free shipping.
+  function purchaseShippingCopy() {
+    const settings = catalog().settings || {};
+    const rate = settings.standardShippingCents, threshold = settings.freeShippingThresholdCents;
+    const price = state.page === 'detail' ? variantFor()?.priceCents : null;
+    if (!centsValid(rate) || !centsValid(threshold) || !centsValid(price) || canonicalCart?.shippingVerified === false) return freeShippingCopy();
+    const bag = Math.max(0, (canonicalCart?.subtotalCents || 0) - (canonicalCart?.discountCents || 0));
+    const total = bag + price + digitalAddonCents(state.current.id), short = threshold - total;
+    const money = cents => cartMoney(cents).replace(/\.00$/, '');
+    if (short <= 0) return 'Free shipping included';
+    return `${money(rate)} shipping`;
   }
   function freeShippingCopy() {
     if (canonicalCart?.items?.length && canonicalCart.shippingVerified === true && canonicalCart.shippingCents === 0) return 'Your bag qualifies for free shipping';
@@ -347,15 +359,20 @@
     if (state.page === 'detail' && product.id === state.current?.id && creationProgress?.designId === product.id) {
       return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"><span>${esc(creationProgress.error ? 'Let’s try that again' : creationProgress.message)}</span>${!creationProgress.error ? '<span class="artwork-loading-bar" aria-hidden="true"></span>' : ''}<span class="artwork-loading-note">Choose your size and frame while we prepare your preview.</span></div></div></div></div></div>`;
     }
+    if (!ready && state.page === 'detail' && product.id === state.current?.id && designPhotoIds[product.id]) {
+      // The shopper's saved artwork is still loading: hold its place instead of flashing the sample design.
+      return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"><span>Loading your artwork…</span><span class="artwork-loading-bar" aria-hidden="true"></span></div></div></div></div></div>`;
+    }
     if (state.page === 'detail' && product.id === state.current?.id && pet?.src &&
       !pet.art?.[product.id]) {
       // Source photos belong only in the upload tile, never in the artwork frame.
       const artwork = currentArtwork(product.id);
       const pending = artwork && ['queued', 'running', 'processing'].includes(artwork.generation_status);
-      const message = pending ? 'Creating your artwork…' : !previewFrameSelected(product.id)
-        ? 'Choose your frame to see your pet here' : artwork?.generation_status === 'failed'
+      const since = pending ? pendingSince(artwork.id) : 0;
+      const message = pending ? waitingMessage(Date.now() - since) : !previewFrameSelected(product.id)
+        ? 'Your artwork will appear here' : artwork?.generation_status === 'failed'
         ? 'Artwork could not be created' : 'Your artwork will appear here';
-      return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"><span>${esc(message)}</span>${pending ? '<span class="artwork-loading-bar" aria-hidden="true"></span><span class="artwork-loading-note">You can choose your size and frame while you wait.</span>' : ''}</div></div></div></div></div>`;
+      return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"${pending ? ` data-pending-since="${since}"` : ''}><span>${esc(message)}</span>${pending ? '<span class="artwork-loading-bar" aria-hidden="true"></span><span class="artwork-loading-note">This usually takes about a minute. Choose your size and frame while you wait.</span>' : ''}</div></div></div></div></div>`;
     }
     if (pet?.art?.[product.id]) {
       // Render saved artwork directly: no sample renderer or style simulation.
@@ -384,7 +401,7 @@
     const prices = (catalog().variants || []).filter(verifiedVariant).map(variant => variant.priceCents);
     const price = prices.length ? 'From ' + cartMoney(Math.min(...prices)) : 'Sample · purchasing pending';
     const description = sketchbookStyles[product.id]?.description;
-    return `<article class="product gc-design-card"><button data-product="${esc(product.id)}">${stage(product)}<div class="captionline"><strong>${esc(product.name)}</strong><span class="gc-design-price">${esc(price)}</span></div>${description ? `<p class="gc-design-description">${esc(description)}</p>` : ''}</button></article>`;
+    return `<article class="product gc-design-card"><button data-product="${esc(product.id)}">${stage(product)}<div class="captionline"><strong>${esc(product.name)}</strong><span class="gc-design-price">${esc(price)}</span></div>${description ? `<p class="gc-design-description">${esc(description)}</p>` : ''}</button><button type="button" class="outline" data-product="${esc(product.id)}" data-personalize>Personalize</button></article>`;
   };
   shop = function () {
     const configured = [...configuredProducts.values()];
@@ -511,6 +528,11 @@
   const variantFor = (size = state.size, frame = state.frame) => catalog().variants?.find(variant => sizeLabel(variant) === size && variant.frame === frame);
   const sandboxMode = () => snapshot.sandbox?.enabled === true;
   const digitalSelections = new Map();
+  // Extra cents added to the product price when the digital copy box is ticked for this design.
+  const digitalAddonCents = designId => {
+    const price = digitalPrice();
+    return digitalSelections.get(designId) === true && Number.isSafeInteger(price) && price > 0 ? price : 0;
+  };
   const digitalPrice = () => canonicalCart?.digitalAddonPriceCents ?? catalog().settings?.digitalAddonPriceCents ?? (sandboxMode() ? 1500 : null);
   const verifiedVariant = variant => centsValid(variant?.priceCents) &&
     (sandboxMode() || (variant?.purchasingVerified === true && variant.available === true));
@@ -536,13 +558,25 @@
   let creationProgress = null;
   const previewRequests = new Set();
   const previewFrames = new Map();
+  // First time this browser saw an artwork waiting, for friendly progress copy.
+  const pendingSeen = new Map();
+  const pendingSince = id => { if (!pendingSeen.has(id)) pendingSeen.set(id, Date.now()); return pendingSeen.get(id); };
+  const waitingMessage = elapsed => elapsed < 12000 ? 'Creating your artwork…'
+    : elapsed < 30000 ? 'Studying your pet’s features…'
+    : elapsed < 55000 ? 'Painting the details…'
+    : elapsed < 90000 ? 'Adding the finishing touches…'
+    : 'Still working on it. Thanks for waiting.';
   const previewFrameKey = designId => `${currentPhoto()?.id || ''}:${designId}`;
   const previewFrameSelected = designId => previewFrames.has(previewFrameKey(designId));
   async function requestSelectedPreview(designId) {
     const photo = currentPhoto();
     const artwork = currentArtwork(designId, photo?.id);
-    if (!ready || ownershipPending || !photo ||
-      (state.page === 'detail' && !previewFrameSelected(designId)) || !generationAvailable() || !approvedDesign(designId) ||
+    // The shopper already chose this design and photo: start with the current frame
+    // instead of making them pick one first. They can switch frames afterwards.
+    if (photo && state.page === 'detail' && state.current?.id === designId && !previewFrameSelected(designId)) {
+      previewFrames.set(previewFrameKey(designId), state.frame);
+    }
+    if (!ready || ownershipPending || !photo || !generationAvailable() || !approvedDesign(designId) ||
       !['valid', 'queued', 'validating', 'processing'].includes(photo.validation_status) ||
       (artwork && artwork.generation_status !== 'canceled')) return;
     const key = `${photo.id}:${designId}`;
@@ -633,6 +667,16 @@
     const artwork = versions.filter(item => item.generation_status === 'ready').sort((a, b) => (a.regeneration_index || 0) - (b.regeneration_index || 0))[0] || versions[0];
     if (artwork?.generation_status === 'ready') selectedArtworkIds[designId] = artwork.id;
     return artwork;
+  }
+  // The photo this exact design was personalized with earlier (explicit upload/choice or
+  // existing artwork). A saved photo alone never counts: other designs start fresh.
+  function designPhoto(designId) {
+    const mappedId = designPhotoIds[designId];
+    const mapped = mappedId && snapshot.photos.find(photo => photo.id === mappedId);
+    if (mapped) return mapped;
+    if (Object.hasOwn(designPhotoIds, designId) || designId === 'sketchbook-1') return null;
+    const artwork = snapshot.artworks.find(item => item.design_id === designId && item.id !== studyExampleArtworkId && matchesCurrentDesign(item));
+    return (artwork && snapshot.photos.find(photo => photo.id === artwork.pet_photo_id)) || null;
   }
   function validateSelections() {
     for (const [designId, id] of Object.entries(selectedArtworkIds)) {
@@ -1146,7 +1190,11 @@
     const hasPrice = centsValid(variant?.priceCents);
     const prices = (catalog().variants || []).filter(item => centsValid(item.priceCents)).map(item => item.priceCents);
     info.querySelector('.price').textContent = hasPrice ? cartMoney(variant.priceCents) : prices.length ? 'From ' + cartMoney(Math.min(...prices)) : '';
-    info.querySelector('.choices').innerHTML = configuredSizes().map(size => `<button data-size="${esc(size)}" class="${size === state.size ? 'selected' : ''}" aria-pressed="${size === state.size}">${esc(size)}</button>`).join('');
+    info.querySelector('.choices').innerHTML = configuredSizes().map(size => {
+      const sizeVariant = variantFor(size, state.frame);
+      const sizePrice = centsValid(sizeVariant?.priceCents) ? `<span class="gc-size-price">${esc(cartMoney(sizeVariant.priceCents).replace(/\.00$/, ''))}</span>` : '';
+      return `<button data-size="${esc(size)}" class="${size === state.size ? 'selected' : ''}" aria-pressed="${size === state.size}"><span class="gc-size-label">${esc(size)}</span>${sizePrice}</button>`;
+    }).join('');
     const availableFrames = new Set(configuredFrames());
     const groups = frameGroups.map(group => ({ ...group, items: group.items.filter(([frame]) => availableFrames.has(frame)) }));
     const grouped = new Set(groups.flatMap(group => group.items.map(([frame]) => frame)));
@@ -1172,7 +1220,7 @@
     const artworkReady = sandboxMode() && !snapshot.sandbox?.arteloTestOrders ? Boolean(currentPhoto()?.thumbnailUrl) : artwork?.generation_status === 'ready' && Boolean(artwork.previewUrl);
     if (addButton) {
       addButton.disabled = creationProgress?.designId === state.current.id || !artworkReady || !verified || addBusy || !canonicalCart || Boolean(ownershipPending) || pendingOperations.some(operation => operation.uncertain);
-      addButton.textContent = hasPrice ? `Add to bag${sandboxMode() ? ' (test)' : ''} — ${cartMoney(variant.priceCents)}` : 'Add to bag';
+      addButton.textContent = hasPrice ? `Add to bag — ${cartMoney(variant.priceCents + digitalAddonCents(state.current.id))}` : 'Add to bag';
       addButton.removeAttribute('aria-describedby');
     }
     // Keep the upload/preview action above product configuration. A customer can
@@ -1185,14 +1233,20 @@
     if (description) {
       const personalization = document.createElement('div');
       personalization.className = 'gc-personalize-panel';
-      personalization.innerHTML = `<p class="gc-eyebrow">${artworkReady ? 'YOUR ARTWORK' : 'STEP 1 OF 2'}</p><h2>${artworkReady ? 'Your portrait is ready' : 'Make it yours'}</h2>`;
+      // A saved photo exists but the gallery is still loading: don't flash the upload prompt.
+      const restoring = !ready && Boolean(designPhotoIds[state.current.id]);
+      personalization.innerHTML = restoring
+        ? '<h2>Loading your artwork…</h2>'
+        : `<p class="gc-eyebrow">${artworkReady ? 'YOUR ARTWORK' : 'STEP 1 OF 2'}</p><h2>${artworkReady ? 'Your portrait is ready' : 'Make it yours'}</h2>`;
       description.after(personalization);
-      if (miniPet) personalization.append(miniPet);
-      if (uploadButton2) personalization.append(uploadButton2);
-      if (previewButton) { previewButton.classList.remove('outline'); previewButton.classList.add('primary','full'); personalization.append(previewButton); }
+      if (restoring) { miniPet?.remove(); uploadButton2?.remove(); }
+      if (miniPet && !restoring) personalization.append(miniPet);
+      if (uploadButton2 && !restoring) personalization.append(uploadButton2);
+      if (previewButton && restoring) previewButton.remove();
+      else if (previewButton) { previewButton.classList.remove('outline'); previewButton.classList.add('primary','full'); personalization.append(previewButton); }
       // Status and retry/version controls stay next to the preview action.
       [...info.querySelectorAll(':scope > .gallery-status, :scope > .upload-warning, :scope > .artwork-version-controls')].forEach(node => personalization.append(node));
-      if (!artworkReady) {
+      if (!artworkReady && !restoring) {
         personalization.insertAdjacentHTML('beforeend', '<p class="small">Free preview. No purchase necessary.</p>');
       }
       const configuration = document.createElement('div');
@@ -1211,11 +1265,11 @@
       if (addButton) {
         configuration.append(addButton);
         const readyToHang = variant?.supplierMappingVerified === true && variant.productSpecifications?.framedReadyToHang === true && variant.productSpecifications?.hangingHardware;
-        configuration.insertAdjacentHTML('beforeend', `<div class="gc-purchase-reassurance" aria-label="Purchase information"><div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><rect x="6" y="6" width="12" height="12"/></svg><span>${readyToHang ? 'Professionally framed &amp; ready to hang' : 'Professionally framed to order'}</span></div><div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Estimated delivery in 5–8 business days</span></div><div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11v12H3zM14 9h4l3 4v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-purchase-shipping>${esc(freeShippingCopy())}</span></div></div>`);
+        configuration.insertAdjacentHTML('beforeend', `<div class="gc-purchase-reassurance" aria-label="Purchase information"><div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1"/><rect x="6" y="6" width="12" height="12"/></svg><span>${readyToHang ? 'Professionally framed &amp; ready to hang' : 'Professionally framed to order'}</span></div><div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Estimated delivery in 5–8 business days</span></div><div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11v12H3zM14 9h4l3 4v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg><span data-purchase-shipping>${esc(purchaseShippingCopy())}</span></div></div>`);
       }
       if (!artworkReady && !sandboxMode()) configuration.classList.add('gc-config-secondary');
       const visual = $('.detail-grid > .stage');
-      if (visual && !visual.querySelector('.tag')) visual.insertAdjacentHTML('beforeend', `<span class="tag">${visual.classList.contains('artwork-frame-pending') ? 'Awaiting your artwork' : artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span>`);
+      if (visual && !visual.querySelector('.tag')) visual.insertAdjacentHTML('beforeend', `<span class="tag">${restoring ? 'Loading your artwork' : visual.classList.contains('artwork-frame-pending') ? 'Awaiting your artwork' : artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span>`);
       info.querySelectorAll('p.small').forEach(node => { if (node.textContent === 'Preview your pet before purchasing.') node.remove(); });
     }
     const suggestions = products.filter(product => product.id !== state.current.id && approvedDesign(product.id)).slice(0, 2);
@@ -1257,8 +1311,8 @@
   function productRoomFurniture() {
     return '<div class="gc-product-floor"></div><div class="gc-room-sideboard"><span class="gc-room-vase"></span><span class="gc-room-books"></span></div>';
   }
-  function productViewButtons(frames, active, roomPreview = '') {
-    return `<div class="gc-product-thumbnails" role="group" aria-label="Product images">${[['artwork','The artwork','View artwork close up'],['room','In your home','View artwork in a room'],['frame','Frame detail','View selected frame visualization']].map(([view,label,aria]) => `<button type="button" data-product-view="${view}" aria-label="${aria}" aria-pressed="${active===view}"><span class="gc-thumb-${view}">${view === 'room' && roomPreview ? roomPreview : frames}</span><span>${label}</span></button>`).join('')}</div>`;
+  function productViewButtons(frames, active, roomPreview = '', frameDetail = frames) {
+    return `<div class="gc-product-thumbnails" role="group" aria-label="Product images">${[['artwork','The artwork','View artwork close up'],['room','In your home','View artwork in a room'],['frame','Frame detail','View selected frame visualization']].map(([view,label,aria]) => `<button type="button" data-product-view="${view}" aria-label="${aria}" aria-pressed="${active===view}"><span class="gc-thumb-${view}">${view === 'room' && roomPreview ? roomPreview : view === 'frame' ? frameDetail : frames}</span><span>${label}</span></button>`).join('')}</div>`;
   }
   function refineProductDetail(info, artworkReady) {
     const grid = info.closest('.detail-grid');
@@ -1270,8 +1324,10 @@
       gallery.className = 'gc-product-gallery';
       if (pdpImageKey !== state.current.id) { pdpImageKey = state.current.id; pdpImageView = 'artwork'; }
       const roomStyle = productRoomScale();
+      // Frame detail always shows the 18 × 24 frame so it doesn't jump around when the size changes.
+      const frameDetailVisual = visual.outerHTML.replace(/\bsize-(small|medium|large)\b/, 'size-large');
       const roomPreview = `<span class="gc-room-thumbnail" style="${roomStyle}" aria-hidden="true"><span class="gc-product-wall"></span>${productRoomFurniture()}<span class="gc-product-print">${visual.outerHTML}</span></span>`;
-      gallery.innerHTML = `<div class="gc-product-scene gc-home-scale-scene" data-product-scene="${esc(pdpImageView)}" style="${roomStyle}"><div class="gc-product-wall"></div>${productRoomFurniture()}<div class="gc-product-print">${visual.outerHTML}<span class="gc-room-size">${esc(state.size)} inches</span></div><span class="gc-scene-note">${visual.classList.contains('artwork-frame-pending') ? 'Awaiting your artwork' : artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span><span class="gc-console-measure">60-inch console</span></div><p class="gc-room-scale-note" ${pdpImageView === 'room' ? '' : 'hidden'}>Shown above a 60-inch console. Approximate scale; selected print size excludes the frame.</p>${productViewButtons(visual.outerHTML, pdpImageView, roomPreview)}`;
+      gallery.innerHTML = `<div class="gc-product-scene gc-home-scale-scene" data-product-scene="${esc(pdpImageView)}" style="${roomStyle}"><div class="gc-product-wall"></div>${productRoomFurniture()}<div class="gc-product-print">${pdpImageView === 'frame' ? frameDetailVisual : visual.outerHTML}<span class="gc-room-size">${esc(state.size)} inches</span></div><span class="gc-scene-note">${visual.classList.contains('artwork-frame-pending') ? 'Awaiting your artwork' : artworkReady && !sandboxMode() ? 'Your personalized artwork' : 'Design example'}</span><span class="gc-console-measure">60-inch console</span></div><p class="gc-room-scale-note" ${pdpImageView === 'room' ? '' : 'hidden'}>Shown above a 60-inch console. Approximate scale; selected print size excludes the frame.</p>${productViewButtons(visual.outerHTML, pdpImageView, roomPreview, frameDetailVisual)}`;
       visual.replaceWith(gallery);
     }
     const eyebrow = info.querySelector(':scope > .small');
@@ -1316,9 +1372,14 @@
       // Keep the manual fallback and retry beside the configuration controls.
       config.querySelector('#add')?.before(preview);
     }
-    if (state.pet && !artworkReady && !creationProgress) {
+    const artworkPending = ['queued', 'running', 'processing'].includes(currentArtwork(state.current.id)?.generation_status);
+    if (state.pet && !artworkReady && !creationProgress && artworkPending) {
+      // The preview is already being made: say so instead of flashing "Choose your frame".
+      panel.querySelector('h2').textContent = 'Your artwork is on its way';
+      panel.insertAdjacentHTML('beforeend', '<p class="small">We\u2019re creating your preview now. Choose your size and frame below while you wait.</p>');
+    } else if (state.pet && !artworkReady && !creationProgress) {
       panel.querySelector('h2').textContent = 'Choose your frame';
-      panel.insertAdjacentHTML('beforeend', '<p class="small">Select a frame below to create your free preview. Your pet will appear only in this selected design and frame.</p>');
+      panel.insertAdjacentHTML('beforeend', '<p class="small">Your free preview starts automatically. Pick any frame to see your pet in it.</p>');
       if (!currentArtwork(state.current.id) && !previewFrameSelected(state.current.id)) {
         config.querySelectorAll('[data-frame]').forEach(button => {
           button.classList.remove('selected');
@@ -1562,7 +1623,7 @@
   };
   renderCart = function () {
     const purchaseShipping = document.querySelector('[data-purchase-shipping]');
-    if (purchaseShipping) purchaseShipping.textContent = freeShippingCopy();
+    if (purchaseShipping) purchaseShipping.textContent = purchaseShippingCopy();
     if (cartLoading) {
       $('#bag').textContent = cartRetrying ? 'Bag' : 'Bag (loading…)';
       $('#cartTitle').textContent = 'Your bag';
@@ -1694,6 +1755,11 @@
         const scroll = window.scrollY;
         render(); window.scrollTo(0, scroll);
       }
+      // Arriving on a design page (reload, shared link) with a saved photo but no artwork yet:
+      // start the free preview instead of leaving an empty frame. Existing or failed artwork is never regenerated.
+      if (initial && state.page === 'detail' && state.current && currentPhoto()) {
+        void requestSelectedPreview(state.current.id).catch(error => toast(error.message));
+      }
       if (pendingFile?.photoId && $('#upload').classList.contains('open')) {
         const photo = snapshot.photos.find(item => item.id === pendingFile.photoId);
         if (photo) {
@@ -1821,7 +1887,10 @@
     uploadBusy = true;
     $('#generate').disabled = true;
     $('#uploadError').textContent = '';
-    $('#uploadStatus').classList.remove('sr-only');
+    // The button itself shows progress; the status line stays screen-reader-only.
+    $('#generate').classList.add('is-loading');
+    $('#generate').setAttribute('aria-busy', 'true');
+    $('#generate').innerHTML = '<span class="btn-spinner" aria-hidden="true"></span><span class="sr-only">Saving your photo</span>';
     $('#changePhoto').disabled = true; $('#removePhoto').disabled = true;
     try {
       if (!ready) await bootstrap;
@@ -1867,12 +1936,19 @@
       if (!['detail', 'set'].includes(state.page)) toast('Your photo is saved. Choose your artwork to create your preview.');
     } catch (error) {
       $('#uploadError').textContent = error.message || "Your photo couldn't be uploaded. Please try again.";
+      $('#uploadStatus').classList.remove('sr-only');
       $('#uploadStatus').textContent = error.code === 'generation_limit_reached' ? 'Generation limit reached' : 'Upload failed';
       // Offer a retry for the same photo; "Change photo" and "Remove" stay available too.
       $('#generate').textContent = 'Try again';
     } finally {
       uploadBusy = false;
-      if ($('#generate')) $('#generate').disabled = false;
+      if ($('#generate')) {
+        $('#generate').disabled = false;
+        $('#generate').classList.remove('is-loading');
+        $('#generate').removeAttribute('aria-busy');
+        // A successful save closes the modal; restore the label if it is still there.
+        if ($('#generate').querySelector('.btn-spinner')) $('#generate').textContent = $('#generate').dataset.label || 'Choose artwork →';
+      }
       if ($('#changePhoto')) $('#changePhoto').disabled = false;
       if ($('#removePhoto')) $('#removePhoto').disabled = false;
     }
@@ -1975,11 +2051,35 @@
         Object.assign(state, previous);
         void track('design_selected');
       }
-      else if (button.dataset.product && currentPhoto()) {
+      else if (button.hasAttribute('data-personalize') && button.dataset.product) {
+        // Personalize always asks for a photo; a saved one is never reused silently.
+        if (uploadBusy) return;
         const product = products.find(item => item.id === button.dataset.product);
         if (!product) return;
         event.preventDefault(); event.stopImmediatePropagation();
-        designPhotoIds[product.id] = currentPhoto().id;
+        const saved = designPhoto(product.id);
+        if (saved) {
+          // Same design personalized earlier: keep its photo.
+          selectedPhotoIds[saved.pet_id] = saved.id;
+          designPhotoIds[product.id] = saved.id;
+          navigateCreation('detail', product);
+          void track('design_selected');
+          await requestSelectedPreview(product.id);
+          return;
+        }
+        const previous = { page: state.page, current: state.current, cat: state.cat };
+        state.page = 'detail'; state.current = product; state.cat = product.cat;
+        upload();
+        Object.assign(state, previous);
+        void track('design_selected');
+      }
+      else if (button.dataset.product && currentPhoto() && designPhoto(button.dataset.product)) {
+        const product = products.find(item => item.id === button.dataset.product);
+        if (!product) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        const saved = designPhoto(product.id);
+        selectedPhotoIds[saved.pet_id] = saved.id;
+        designPhotoIds[product.id] = saved.id;
         navigateCreation('detail', product);
         void track('product_viewed');
         await requestSelectedPreview(product.id);
@@ -2111,6 +2211,13 @@
     const digital = event.target.closest('[data-product-digital]');
     if (digital && state.page === 'detail' && state.current?.id) {
       digitalSelections.set(state.current.id, digital.checked === true);
+      // Keep the button total in step with the checkbox without a full re-render.
+      const addButton = document.querySelector('#add'), current = variantFor(state.size, state.frame);
+      if (addButton && centsValid(current?.priceCents) && /^Add to bag/.test(addButton.textContent)) {
+        addButton.textContent = `Add to bag — ${cartMoney(current.priceCents + digitalAddonCents(state.current.id))}`;
+      }
+      const shipping = document.querySelector('[data-purchase-shipping]');
+      if (shipping) shipping.textContent = purchaseShippingCopy();
       return;
     }
     const select = event.target.closest('[data-cart-field], [data-cart-configuration]');
@@ -2389,6 +2496,13 @@
     }).catch(() => {});
   }, true);
   setInterval(syncCart, 120_000);
+  setInterval(() => {
+    document.querySelectorAll('[data-pending-since]').forEach(element => {
+      const label = element.querySelector('span');
+      const text = waitingMessage(Date.now() - Number(element.dataset.pendingSince));
+      if (label && label.textContent !== text) label.textContent = text;
+    });
+  }, 2000);
   setInterval(() => {
     const pending = snapshot.photos.some(photo => ['validating','processing'].includes(photo.validation_status) || (generationAvailable() && photo.validation_status === 'queued')) || snapshot.artworks.some(artwork => ['queued','running'].includes(artwork.generation_status));
     if (ready && document.visibilityState === 'visible' && (pending || Date.now() - lastRefreshed > 120_000)) void refresh();

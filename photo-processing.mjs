@@ -42,8 +42,10 @@ export async function processPhoto(bytes) {
     }
     const image = sharp(decoded, { failOn: 'warning', limitInputPixels: MAX_PHOTO_PIXELS }).autoOrient();
     const original = await image.clone().jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toBuffer({ resolveWithObject: true });
-    const processed = await sharp(original.data).resize(1536, 1536, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer({ resolveWithObject: true });
-    const thumbnail = await sharp(original.data).resize(240, 240, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 75 }).toBuffer();
+    const [processed, thumbnail] = await Promise.all([
+      sharp(original.data).resize(1536, 1536, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer({ resolveWithObject: true }),
+      sharp(original.data).resize(240, 240, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 75 }).toBuffer(),
+    ]);
     if (Math.min(original.info.width, original.info.height) < 128) {
       throw new PhotoError('This photo is too small. Try a higher-resolution photo.');
     }

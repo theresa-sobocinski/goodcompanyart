@@ -124,21 +124,34 @@ export async function track(sessionId, eventName, artworkId = null, metadata = {
 export async function gallerySnapshot(session) {
   const owners = await galleryOwners(session);
   const scope = query => owners.length === 1 ? query.eq('session_id', session.id) : query.in('session_id', owners);
-  const pets = checked(await scope(db.from('pets').select('id,name,species,created_at')).order('created_at'));
-  const photos = checked(await scope(db.from('pet_photos').select('id,pet_id,thumbnail_storage_path,validation_status,warnings,error_code,error_message,created_at')).order('created_at'));
-  const artworks = checked(await scope(db.from('artworks').select('id,pet_id,pet_photo_id,design_id,prompt_version,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts,template_id,regeneration_index,created_at')).order('created_at'));
-  const favorites = checked(await scope(db.from('favorites').select('artwork_id')));
-  const catalog = await personalizationCatalog(db, checked, signed);
+  // Independent reads run together: one slow round trip each used to add up to a multi-second wait.
+  const [petsResult, photosResult, artworksResult, favoritesResult, catalog, persistentCart] = await Promise.all([
+    scope(db.from('pets').select('id,name,species,created_at')).order('created_at'),
+    scope(db.from('pet_photos').select('id,pet_id,thumbnail_storage_path,validation_status,warnings,error_code,error_message,created_at')).order('created_at'),
+    scope(db.from('artworks').select('id,pet_id,pet_photo_id,design_id,prompt_version,preview_storage_path,print_source,generation_status,error_message,retry_safe,attempts,template_id,regeneration_index,created_at')).order('created_at'),
+    scope(db.from('favorites').select('artwork_id')),
+    personalizationCatalog(db, checked, signed),
+    getCart(db, session),
+  ]);
+  const pets = checked(petsResult), photos = checked(photosResult), artworks = checked(artworksResult), favorites = checked(favoritesResult);
+  const favoriteIds = new Set(favorites.map(item => item.artwork_id));
+  // Sign every private image link at the same time.
+  const [signedPhotos, signedArtworks] = await Promise.all([
+    Promise.all(photos.map(async ({ thumbnail_storage_path, ...photo }) => ({ ...photo, thumbnailUrl: await signed('pet-photos', thumbnail_storage_path) }))),
+    Promise.all(artworks.map(async ({ preview_storage_path, print_source, ...artwork }) => {
+      const [previewUrl, thumbnailUrl] = await Promise.all([signed('artworks', preview_storage_path), signed('artworks', print_source?.thumbnail)]);
+      return { ...artwork, artworkVersionId: print_source?.versionId ?? null, previewUrl, thumbnailUrl, favorite: favoriteIds.has(artwork.id) };
+    })),
+  ]);
   return {
     analyticsIdentity: { sessionId: session.id, customerId: session.customer_id || null },
     templates: catalog.templates, personalization: { initialPreviews: catalog.settings.initial_previews,
       additionalPreviews: catalog.settings.additional_previews, regenerations: catalog.settings.regenerations,
       maxAttempts: catalog.settings.max_attempts, maxPhotoBytes: MAX_PHOTO_BYTES, directUploads: true,
       generationReady: providerReady() && catalog.templates.length > 0 },
-    pets, activePetId: session.active_pet_id, persistentCart: await getCart(db, session),
-    photos: await Promise.all(photos.map(async ({ thumbnail_storage_path, ...photo }) => ({ ...photo, thumbnailUrl: await signed('pet-photos', thumbnail_storage_path) }))),
-    artworks: await Promise.all(artworks.map(async ({ preview_storage_path, print_source, ...artwork }) => ({ ...artwork, artworkVersionId: print_source?.versionId ?? null,
-      previewUrl: await signed('artworks', preview_storage_path), thumbnailUrl: await signed('artworks', print_source?.thumbnail), favorite: favorites.some(item => item.artwork_id === artwork.id) }))),
+    pets, activePetId: session.active_pet_id, persistentCart,
+    photos: signedPhotos,
+    artworks: signedArtworks,
   };
 }
 
@@ -157,14 +170,18 @@ export async function uploadPhoto(session, bytes, name) {
   const base = `${photo.pet_id}/${photo.id}`;
   const paths = { original_storage_path: `${base}/original`, processed_storage_path: `${base}/processed.jpg`, thumbnail_storage_path: `${base}/thumbnail.webp` };
   try {
-    for (const [field, contents, mime] of [['original_storage_path', processed.originalUpload, processed.mimeType], ['processed_storage_path', processed.processed, 'image/jpeg'], ['thumbnail_storage_path', processed.thumbnail, 'image/webp']]) {
+    // Independent files: upload together instead of one after another.
+    await Promise.all([['original_storage_path', processed.originalUpload, processed.mimeType], ['processed_storage_path', processed.processed, 'image/jpeg'], ['thumbnail_storage_path', processed.thumbnail, 'image/webp']].map(async ([field, contents, mime]) => {
       const result = await db.storage.from('pet-photos').upload(paths[field], contents, { contentType: mime, upsert: false });
       if (result.error && !/already exists|duplicate/i.test(result.error.message)) checked(result);
-    }
+    }));
     checked(await db.from('pet_photos').update({ ...paths, validation_status: 'queued', updated_at: new Date().toISOString() }).eq('id', photo.id).eq('validation_status', 'processing'));
-    checked(await db.from('guest_sessions').update({ active_pet_id: photo.pet_id }).eq('id', session.id));
-    await track(session.id, 'photo_upload_completed');
-    if (checked(await db.from('pets').select('id').eq('session_id', session.id)).length > 1) await track(session.id, 'additional_pet_added');
+    const [, , pets] = await Promise.all([
+      db.from('guest_sessions').update({ active_pet_id: photo.pet_id }).eq('id', session.id).then(checked),
+      track(session.id, 'photo_upload_completed'),
+      db.from('pets').select('id').eq('session_id', session.id).then(checked),
+    ]);
+    if (pets.length > 1) await track(session.id, 'additional_pet_added');
     return { ...photo, ...paths, validation_status: 'queued' };
   } catch (error) {
     checked(await db.from('pet_photos').update({ validation_status: 'failed', error_message: "Your photo couldn't be uploaded. Please try again." }).eq('id', photo.id).eq('validation_status', 'processing'));

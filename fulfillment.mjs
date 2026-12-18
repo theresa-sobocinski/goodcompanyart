@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { db, checked } from './gallery.mjs';
 import { PRINT_SPEC, printGeometry, visibleArea } from './print-spec.mjs';
 import { loadPrintProfile, renderPrintFile, sha256, validatePrintFile } from './print-renderer.mjs';
+import { upscaleMaster, upscalerConfig, upscaleMethodFor, UpscaleFidelityError, UPSCALE_SCALE } from './print-upscale.mjs';
 import { ArteloError, arteloDesign, createArteloClient, validateArteloProcessedDimensions } from './artelo.mjs';
 import { arteloMappingMatches, arteloProductInfo } from './artelo-manufacturing.mjs';
 import { assertSupabaseEnvironment, integrationAllowed } from './environment.mjs';
@@ -82,9 +83,12 @@ async function getLine(order, job) {
   return { item, version, variant, g, mapping };
 }
 
+// Include the upscaling method so a print made without upscaling is never reused once it is on.
+const upscaleTag = () => upscalerConfig().enabled ? upscaleMethodFor(upscalerConfig()) : 'none';
 function cacheKey(version, g, profile) {
   return sha256(JSON.stringify([version.id, version.content_hash, g.width, g.height, g.bleed, g.targetPpi,
-    PRINT_SPEC.version, PRINT_SPEC.processingVersion, sha256(profile.bytes)]));
+    PRINT_SPEC.version, PRINT_SPEC.processingVersion, sha256(profile.bytes),
+    ...(upscaleTag() === 'none' ? [] : [upscaleTag()])]));
 }
 
 async function verifiedPrint(file, line, profile) {
@@ -114,10 +118,23 @@ async function prepare(job, profile) {
   } else {
     const master = await asset(version.master_storage_path);
     gate(!version.content_hash || version.content_hash === sha256(master), 'master_checksum_mismatch');
+    // Enlarge the exact purchased image 4x so the print has real detail, and hold the order
+    // if the enlarged image no longer matches what the customer approved.
+    const upscaling = upscalerConfig();
+    let upscale = null;
+    if (upscaling.enabled) {
+      try { upscale = await upscaleMaster(master, upscaling); }
+      catch (error) { throw new Hold(error instanceof UpscaleFidelityError ? 'upscale_changed_artwork' : 'print_upscale_failed'); }
+    }
+    const scale = upscale ? UPSCALE_SCALE : 1;
     let print;
-    try { print = await renderPrintFile(master, item.size, profile); }
+    try { print = await renderPrintFile(upscale ? upscale.master : master, item.size, profile); }
     catch { throw new Hold('master_or_print_validation_failed'); }
-    gate(print.sourceWidth === version.width_px && print.sourceHeight === version.height_px, 'master_dimensions_mismatch');
+    gate(print.sourceWidth === version.width_px * scale && print.sourceHeight === version.height_px * scale, 'master_dimensions_mismatch');
+    const nativePpi = print.sourcePpi / scale;
+    const qualityFlags = [...print.qualityFlags.filter(flag => !upscale && flag !== 'low_native_detail'),
+      ...(nativePpi < PRINT_SPEC.supplierMinPpi ? ['low_native_detail'] : []),
+      ...(upscale ? ['ai_upscaled_4x', ...(print.sourcePpi < PRINT_SPEC.targetPpi ? ['post_upscale_interpolation'] : [])] : [])];
     gate(print.effectivePpi >= g.targetPpi, 'print_resolution_mismatch');
     gate(print.fileSize <= supplierFileLimit(mapping), 'supplier_file_size_exceeded');
     const storagePath = `${version.artwork_id}/${version.id}/print-ready/${g.width}x${g.height}/${key}-${print.hash}.pdf`;
@@ -131,11 +148,13 @@ async function prepare(job, profile) {
       trim_width_inches: g.width, trim_height_inches: g.height, trim_width_px: g.trimWidth, trim_height_px: g.trimHeight,
       canvas_width_px: g.canvasWidth, canvas_height_px: g.canvasHeight, bleed_inches: g.bleed, target_ppi: g.targetPpi,
       effective_ppi: print.effectivePpi, source_width_px: print.sourceWidth, source_height_px: print.sourceHeight,
-      source_ppi: print.sourcePpi, mime_type: PRINT_SPEC.mimeType, color_profile: PRINT_SPEC.profile,
-      file_size_bytes: print.fileSize, content_hash: print.hash, upscale_factor: print.upscaleFactor,
-      upscale_method: print.upscaleMethod, processing_version: PRINT_SPEC.processingVersion, print_spec_version: PRINT_SPEC.version,
+      source_ppi: nativePpi, mime_type: PRINT_SPEC.mimeType, color_profile: PRINT_SPEC.profile,
+      file_size_bytes: print.fileSize, content_hash: print.hash, upscale_factor: Math.max(1, g.targetPpi / nativePpi),
+      upscale_method: upscale ? `${upscale.method}+${print.upscaleMethod}` : print.upscaleMethod, processing_version: PRINT_SPEC.processingVersion, print_spec_version: PRINT_SPEC.version,
       validation_status: 'passed', validation_results: { decode: true, dimensions: true, bleed: true, flattened: true,
-        embeddedIcc: true, transparentPixels: false, qualityFlags: print.qualityFlags },
+        embeddedIcc: true, transparentPixels: false, qualityFlags,
+        ...(upscale ? { upscale: { method: upscale.method, upscaledPixels: [upscale.width, upscale.height],
+          upscaledPpi: print.sourcePpi, fidelity: upscale.fidelity } } : {}) },
       processing_cost: estimate((performance.now() - started) / 1000, 'PRINT_PROCESSING_USD_PER_SECOND'),
       storage_cost_monthly: estimate(print.fileSize / 1e9, 'ARTWORK_STORAGE_USD_PER_GB_MONTH'),
     }).select().single();

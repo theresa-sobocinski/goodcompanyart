@@ -662,3 +662,22 @@ header>*{min-width:0}
 .upload-simple #generate{font-size:17px;font-weight:600;border-radius:0}
 .upload-simple .upload-status.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(max-width:700px){.upload-simple .drop.has-photo{padding:16px}.upload-simple .drop.has-photo img{max-height:260px}.upload-modal.upload-simple{padding:26px 18px 20px}.upload-simple .drop{min-height:200px;padding:22px 14px}}
+
+/* Upload modal: spinner inside the primary button while the photo saves. */
+.upload-simple #generate.is-loading{display:flex;align-items:center;justify-content:center;opacity:1;cursor:progress}
+.upload-simple #generate.is-loading:disabled{opacity:1}
+.btn-spinner{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(255,255,255,.35);border-top-color:#fff;animation:btn-spin .8s linear infinite}
+@keyframes btn-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.btn-spinner{animation-duration:2.4s}}
+.upload-simple #generate .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+/* Size options show their price so the jump from "From $69" is never a surprise. */
+.choices button[data-size]{display:inline-flex;align-items:center;gap:8px}
+.choices button[data-size] .gc-size-price{font-size:14px;font-weight:400;color:var(--muted)}
+.choices button[data-size].selected .gc-size-price{color:var(--ink)}
+
+/* The artwork thumbnail is a landscape tile; keep the whole portrait frame inside it instead of cropping top and bottom. */
+#app .gc-product-thumbnails .gc-thumb-artwork .stage .frame{width:56%;flex:none;margin:auto;padding:2px}
+
+/* "In your home" thumbnail uses the same 4:5 composition as the large room scene, so the 60-inch console and print scale match. */
+.gc-product-thumbnails .gc-thumb-room .gc-room-thumbnail{flex:none;width:auto;height:100%;aspect-ratio:4/5}
