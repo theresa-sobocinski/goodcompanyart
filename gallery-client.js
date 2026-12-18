@@ -338,16 +338,18 @@
     if (product.id === 'lifestyle-0') return '/artwork/bath-example-v1.png';
     return originalSample(product);
   };
-  function storefrontStage(product, pet = state.pet, frame = 'oak', tag = '', sizeClass = '') {
+  function storefrontStage(product, pet = state.pet, frame = 'oak', tag = '', sizeClass = '', { retained = false } = {}) {
     // Catalog and related designs are examples, never simulations of the saved photo.
-    if (['home', 'shop', 'create'].includes(state.page) ||
-      (state.page === 'detail' && product.id !== state.current?.id)) pet = null;
+    // A bag item is the customer's own retained artwork, so it is never swapped for a
+    // sample or a placeholder, whichever page the bag is opened from.
+    if (!retained && (['home', 'shop', 'create'].includes(state.page) ||
+      (state.page === 'detail' && product.id !== state.current?.id))) pet = null;
       // Unknown supplier finishes are labels, not injectable CSS or fabricated frame samples.
       if (!['oak', 'black', 'white', 'dark', 'metal-white', 'metal-black', 'metal-silver', 'metal-gold'].includes(frame)) frame = 'commerce-neutral';
-    if (state.page === 'detail' && product.id === state.current?.id && creationProgress?.designId === product.id) {
+    if (!retained && state.page === 'detail' && product.id === state.current?.id && creationProgress?.designId === product.id) {
       return `<div class="stage artwork-frame-pending ${esc(sizeClass)}"><div class="frame ${esc(frame)}"><div class="mat"><div class="artwork-frame-placeholder" role="status"><div class="artwork-loading-copy"><span>${esc(creationProgress.error ? 'Let’s try that again' : creationProgress.message)}</span>${!creationProgress.error ? '<span class="artwork-loading-bar" aria-hidden="true"></span>' : ''}<span class="artwork-loading-note">Choose your size and frame while we prepare your preview.</span></div></div></div></div></div>`;
     }
-    if (state.page === 'detail' && product.id === state.current?.id && pet?.src &&
+    if (!retained && state.page === 'detail' && product.id === state.current?.id && pet?.src &&
       !pet.art?.[product.id]) {
       // Source photos belong only in the upload tile, never in the artwork frame.
       const artwork = currentArtwork(product.id);
@@ -1524,7 +1526,7 @@
   };
   cartRows = function (edit) {
     return state.cart.map((item, index) => {
-      const preview = item.previewUrl ? stage(item.p, item.pet, item.frame) : '<div class="cart-preview-missing" role="img" aria-label="Saved artwork preview unavailable">Preview unavailable</div>';
+      const preview = item.previewUrl ? stage(item.p, item.pet, item.frame, '', '', { retained: true }) : '<div class="cart-preview-missing" role="img" aria-label="Saved artwork preview unavailable">Preview unavailable</div>';
       const pending = item.id.startsWith('pending-');
       const disabled = !item.available || !verifiedVariant(variantFor(item.size, item.frame)) || pending || ownershipPending || pendingOperations.some(operation => operation.uncertain);
       const sizes = sortSizes([item.size, ...configuredSizes()]);
@@ -1846,6 +1848,16 @@
   document.addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button) return;
+    // "Retry loading bag" / "Retry saving" after a failed bag save: re-sends any uncertain
+    // change, reloads the saved bag and clears the error so checkout can continue.
+    if (button.matches('[data-cart-refresh]')) {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      try { await refreshCart(); }
+      catch (error) { toast(error.message || 'Unable to load your bag. Please try again.'); renderCart(); }
+      return;
+    }
     if (button.dataset.frame && state.page === 'detail' && state.pet) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (button.disabled || ownershipPending || !configuredFrames().includes(button.dataset.frame)) return;

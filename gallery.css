@@ -212,6 +212,12 @@ header .right [data-gallery] svg{width:18px;height:18px}
 .grouphead{margin:32px 0 16px;gap:16px}
 .products+.grouphead{margin-top:64px}
 .grouphead h2{font-size:28px;line-height:32px}
+/* Long style names wrap instead of pushing "Shop collection" off small screens. */
+.grouphead>:first-child{min-width:0;overflow-wrap:anywhere}
+.grouphead>[data-shop]{flex:none}
+/* A design name with a very long word wraps instead of widening the product page. */
+.detail-grid>.detail-info{min-width:0}
+.detail-info h1{overflow-wrap:anywhere}
 .grouphead p{margin:8px 0 0;font-size:14px;line-height:20px}
 .gc-design-card{display:flex;flex-direction:column;gap:16px;min-width:0}
 .gc-design-card>button[data-product]:first-child{display:grid;grid-template-rows:auto auto 1fr;align-content:start;flex:1;min-width:0}
