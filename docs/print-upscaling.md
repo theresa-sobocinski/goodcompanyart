@@ -20,6 +20,13 @@ rendering the PDF:
 4. Any upscaler failure holds the order as `print_upscale_failed`. Nothing is sent unupscaled
    while upscaling is enabled.
 
+**Blurry files can never be sent.** Two hard checks, independent of configuration:
+- Preparation: a worker without the upscaler holds the order (`print_upscale_required`) instead of making a
+  stretched file, whenever the artwork is below 150 PPI at the purchased size.
+- Submission: a print file is sent to Artelo only if it was upscaled or already has 150+ native PPI
+  (`print_not_upscaled` otherwise).
+Orders placed while the print-worker Mac is off simply wait in the queue.
+
 Print files record `upscale_method`, upscaled PPI and the fidelity numbers in `validation_results`.
 Turning upscaling on changes the print cache key, so earlier non-upscaled files are not reused.
 

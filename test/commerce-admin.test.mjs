@@ -75,7 +75,8 @@ if (process.env.COMMERCE_ADMIN_FIXTURE !== 'true') {
             else if (table === 'print_fulfillments') data = state.fulfillment;
             else if (table === 'print_fulfillment_audit') data = audit;
             else if (table === 'supplier_order_progress') data = query.single ? null : [];
-            else if (['supplier_status_history','print_preparation_jobs','shipments'].includes(table)) data = [];
+            else if (['supplier_status_history','print_preparation_jobs','shipments','customer_communication_jobs'].includes(table)) data = [];
+            else if (table === 'order_email_outbox') data = query.single ? null : [];
             else if (table === 'webhook_events') data = query.single ? state.event : [state.event];
             else throw new Error('Unexpected table: ' + table);
             if (!query.single && !Array.isArray(data)) data = [data];
@@ -335,7 +336,7 @@ if (process.env.COMMERCE_ADMIN_FIXTURE !== 'true') {
     const f = fixture();
     const inspection = (await f.invoke(null, { method: 'GET' })).data;
     class Element {
-      constructor(tag) { this.tag = tag; this.children = []; this.value = ''; this.textContent = ''; this.dataset = {}; }
+      constructor(tag) { this.tag = tag; this.children = []; this.value = ''; this.textContent = ''; this.dataset = {}; this.style = {}; }
       append(node) { this.children.push(node); }
       replaceChildren() { this.children = []; }
       focus() {}
@@ -344,13 +345,10 @@ if (process.env.COMMERCE_ADMIN_FIXTURE !== 'true') {
       scrollIntoView() {}
       querySelector(tag) { return this.children.find(node => node.tag === tag); }
     }
-    const ids = new Map(['commerce-admin', ...['status', 'controls', 'list', 'details', 'events', 'order',
-      'connect', 'refresh', 'webhooks', 'lookup','status-wrap','counts','search','filter','supplier-setup',
-      'sample','exit-sample','sample-stage-wrap','sample-stage','sample-banner','advanced','list-heading','list-caption'].map(id => 'commerce-' + id)]
+    const ids = new Map(['commerce-admin', ...['status', 'view', 'nav-count'].map(id => 'commerce-' + id)]
       .map(id => [id, new Element('div')]));
-    ids.get('commerce-lookup').append(new Element('button'));
     const sent = [], confirmations = []; let confirm = false;
-    const window = { addEventListener() {}, setTimeout() {}, confirm(message) { confirmations.push(message); return confirm; } };
+    const window = { addEventListener() {}, setTimeout() {}, scrollTo() {}, confirm(message) { confirmations.push(message); return confirm; } };
     const context = { window, document: { getElementById: id => ids.get(id), createElement: tag => new Element(tag), addEventListener() {} },
       sessionStorage: { getItem: () => null, setItem() {} }, URL, crypto: { randomUUID: () => requestId }, queueMicrotask,
       fetch: async (path, options) => {
@@ -358,13 +356,16 @@ if (process.env.COMMERCE_ADMIN_FIXTURE !== 'true') {
         return { ok: true, status: 200, json: async () => path.endsWith(orderId) ? inspection : { list: [] } };
       } };
     vm.runInNewContext(await readFile(new URL('../commerce-admin.js', import.meta.url), 'utf8'), context);
-    await window.goodcompanyCommerceAdmin.setAccessToken('fixture-admin');
-    ids.get('commerce-order').value = orderId;
-    ids.get('commerce-lookup').onsubmit({ preventDefault() {} });
     const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-    await flush();
     const flatten = node => [node, ...node.children.flatMap(flatten)];
-    let nodes = flatten(ids.get('commerce-details'));
+    await window.goodcompanyCommerceAdmin.setAccessToken('fixture-admin');
+    await flush();
+    // Open the order through "More tools → Open an order by its full reference".
+    const lookup = flatten(ids.get('commerce-admin')).find(node => node.tag === 'form');
+    flatten(lookup).find(node => node.tag === 'input').value = orderId;
+    lookup.onsubmit({ preventDefault() {} });
+    await flush();
+    let nodes = flatten(ids.get('commerce-view'));
     const button = nodes.find(node => node.textContent === 'Confirm actual address and resolve shipping review');
     assert.ok(button); assert.equal(button.disabled, false);
     const article = nodes.find(node => node.children.includes(button));
@@ -375,7 +376,7 @@ if (process.env.COMMERCE_ADMIN_FIXTURE !== 'true') {
     assert.deepEqual(sent[0], { action: 'resolve-shipping', reason: 'Operator reconciliation', destination });
     assert.match(confirmations[1], /release is a separate action/);
     assert.equal(sent.some(body => body.action === 'release'), false);
-    nodes = flatten(ids.get('commerce-details'));
+    nodes = flatten(ids.get('commerce-view'));
     assert.equal(flatten(article).filter(node => node.tag === 'input').length, 0);
     assert.doesNotMatch(nodes.map(node => node.textContent).join('\n'), /fixture-admin|rk_test_|access_token/);
   });

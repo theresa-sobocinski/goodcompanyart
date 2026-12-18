@@ -1,0 +1,20 @@
+# Print worker on this Mac
+
+Runs `fulfillment.mjs` as a macOS background service so purchased artwork is upscaled
+(see `docs/print-upscaling.md`) and prepared for Artelo on a machine that can run the upscaler.
+
+## Set up (once, at launch)
+
+1. Copy `scripts/print-worker/env.template` to `.env.print-worker` in the project folder and fill in
+   production values. Keep the `PRODUCTION_FULFILLMENT_ENABLED` / `ARTELO_PHYSICAL_QA_APPROVED` /
+   `ARTELO_API_PDF_CONFIRMED` switches false until physical samples are approved.
+2. Run `zsh scripts/print-worker/install.sh`.
+
+The service starts at login, restarts if it stops, and keeps the Mac from idle-sleeping while it runs
+(closing the lid still sleeps it). Orders placed while the Mac is off or asleep wait in the queue.
+
+- Log: `~/Library/Logs/companion-print-worker.log`
+- Status: `launchctl print gui/$(id -u)/com.companionpiece.print-worker | grep state`
+- Stop and remove: `zsh scripts/print-worker/uninstall.sh`
+
+Do not also run the worker on another machine against the same database.

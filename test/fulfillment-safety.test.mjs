@@ -54,7 +54,8 @@ function runFixture(scenario) {
       product_variants: { id: 'variant', size: item.size, frame: item.frame, target_ppi: g.targetPpi,
         bleed_inches: g.bleed, safe_margin_inches: g.safeMargin },
       print_files: { id: 'file', artwork_version_id: 'version', cache_key: 'fixture-hash',
-        validation_status: 'passed', storage_path: 'print.pdf', content_hash: 'fixture-hash', file_size_bytes: pdf.length },
+        validation_status: 'passed', storage_path: 'print.pdf', content_hash: 'fixture-hash', file_size_bytes: pdf.length,
+        source_ppi: 96, validation_results: { upscale: { method: 'fixture-upscale' } } },
       print_fulfillments: fulfillment,
       print_supplier_uploads: { print_file_id: 'file' },
     };
@@ -67,6 +68,7 @@ function runFixture(scenario) {
       rows.gallery_orders.items.push({ ...item, id: 'second-item' });
       jobs.push({ ...jobs[0], id: 'duplicate-job' });
     }
+    if (scenario === 'not-upscaled') rows.print_files.validation_results = {};
     if (scenario === 'reused-upload') rows.print_supplier_uploads.supplier_artwork_id = 'upload-fixture';
     const updates = [];
     const result = table => {
@@ -247,7 +249,8 @@ test('worker checks new and reused uploads and preserves exact placement under P
 
 test('worker rejects preview masters, duplicate lines and invalid file limits before exposure', () => {
   for (const [scenario, code] of [['preview-master', 'production_master_is_preview'],
-    ['duplicate-lines', 'order_line_count_mismatch'], ['invalid-file-limit', 'print_file_validation_failed']]) {
+    ['duplicate-lines', 'order_line_count_mismatch'], ['invalid-file-limit', 'print_file_validation_failed'],
+    ['not-upscaled', 'print_not_upscaled']]) {
     const { calls, outcome } = runFixture(scenario);
     assert.equal(outcome.status, 'held', scenario);
     assert.equal(outcome.error_message, code, scenario);

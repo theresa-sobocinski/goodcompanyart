@@ -9,58 +9,141 @@
   :root{color-scheme:light;--ink:#26362d;--muted:#68736b;--line:#dce3d9;--paper:#f5f6ef;--accent:#356048}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif}[hidden]{display:none!important}
   .admin-auth{max-width:1200px;margin:0 auto;padding:14px 28px}.admin-auth.is-signed-in{display:flex;justify-content:flex-end;align-items:center;gap:16px}.admin-auth p{margin:0;color:var(--muted);font-size:13px}.admin-auth:not(.is-signed-in){margin:20px auto;background:white;border:1px solid var(--line);border-radius:16px}.admin-auth form{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin-top:16px}.admin-auth label{display:grid;gap:5px}.admin-auth button,.admin-auth input{font:inherit;padding:9px 14px;border:1px solid var(--line);border-radius:8px}.admin-auth button{color:var(--accent);background:white;cursor:pointer}
   .orders-header{background:white;border-block:1px solid var(--line)}.orders-header-inner{max-width:1200px;margin:auto;padding:20px 28px;display:flex;align-items:center;justify-content:space-between;gap:24px}.orders-brand{text-decoration:none;font:29px Georgia,serif;color:var(--ink)}.orders-brand span{display:block;font:12px system-ui,sans-serif;color:var(--muted)}.orders-header nav{display:flex;flex-wrap:wrap;gap:8px}.orders-header nav a{color:var(--accent);text-decoration:none;padding:8px 12px;font-size:13px;border-radius:8px}.orders-header nav a[aria-current]{background:#edf2e9;font-weight:650}
-  .commerce-admin{font:15px/1.6 system-ui,sans-serif;color:var(--ink);max-width:1200px;margin:36px auto;padding:0 28px 60px}
-  .commerce-admin h1,.commerce-admin h2,.commerce-admin h3{font-family:Georgia,serif;font-weight:400;line-height:1.2;overflow-wrap:anywhere}
-  .commerce-admin h1{font-size:2.5rem;margin:.5rem 0}
-  .commerce-admin .eyebrow{font-size:.75rem;letter-spacing:.15em;text-transform:uppercase;color:#656d60}
-  .commerce-admin .toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:1.5rem 0}
-  .commerce-admin section,.commerce-admin article{background:white;border:1px solid var(--line);border-radius:14px;padding:24px;margin:24px 0}
-  .commerce-admin label{display:block;margin:.65rem 0}
-  .commerce-admin input,.commerce-admin select,.commerce-admin textarea,.commerce-admin button{font:inherit;box-sizing:border-box;max-width:100%;padding:10px 12px;border:1px solid #bdcbbc;border-radius:8px;min-height:42px}
-  .commerce-admin input,.commerce-admin textarea{display:block;width:100%;background:#fff}
-  .commerce-admin button{background:var(--accent);color:white;cursor:pointer;margin:.2rem .4rem .2rem 0;font-weight:550}.commerce-admin button.secondary{background:white;color:var(--accent)}
-  .commerce-admin button:disabled{opacity:.55;cursor:wait}
-  .commerce-admin :focus-visible{outline:3px solid #78866e;outline-offset:3px}
-  .commerce-admin .scroll{overflow:auto}.commerce-admin table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}.commerce-admin th,.commerce-admin td{padding:14px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}.commerce-admin th{font-size:11px;text-transform:uppercase;color:var(--muted);letter-spacing:.4px}.commerce-admin td button{white-space:nowrap}.commerce-admin .badge{display:inline-block;padding:4px 9px;border-radius:999px;background:#edf2e9;color:var(--accent);font-size:12px}.commerce-admin .badge.warning{background:#fbf1dc;color:#795d27}.commerce-admin .heading-row,.commerce-admin .filter-row{display:flex;align-items:end;justify-content:space-between;gap:20px}.commerce-admin .heading-row{align-items:start}.commerce-admin .filter-row label{margin:0;display:grid;gap:6px;font-size:12px;color:var(--muted)}.commerce-admin .filter-row label:first-child{flex:1}.commerce-admin .counts{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:24px 0}.commerce-admin .count{background:white;border:1px solid var(--line);border-radius:12px;padding:18px}.commerce-admin .count strong{font-size:26px;display:block}.commerce-admin .empty-state{text-align:center;background:#f7f8f3;border:1px dashed var(--line);border-radius:10px;padding:32px 18px}.commerce-admin .detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.commerce-admin .detail-grid article{margin:0}.commerce-admin .totals{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:20px 0}.commerce-admin .totals strong{display:block;font-size:24px}.commerce-admin details{margin-top:20px;padding-top:18px;border-top:1px solid var(--line)}.commerce-admin summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:600}.commerce-admin details[open]>summary{margin-bottom:18px}.commerce-admin .action-form{padding:20px;background:#f7f8f3;border-radius:10px;margin-top:20px}.commerce-admin .action-form h3{margin-top:0}.commerce-admin .action-form textarea{min-height:80px}.commerce-admin .status-wrap{margin:20px 0}.commerce-admin .status-wrap.is-error{border-left:3px solid #b75338;padding-left:14px}
-  .commerce-admin pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem;background:#f5f6f1;padding:1rem}
-  .commerce-admin img{display:block;max-width:220px;max-height:300px;object-fit:contain}
-  .commerce-admin a{color:#405a35}
-  .commerce-admin .note{color:#5e6658;font-size:.9rem}
-  .commerce-admin #commerce-status{padding:.75rem 0;border-bottom:1px solid #d7dbcf;min-height:1.6em}
-  .commerce-admin [hidden]{display:none!important}
-  @media(max-width:1000px){.orders-header-inner{flex-direction:column;align-items:start;gap:14px}}@media(max-width:600px){.admin-auth{padding:12px 18px}.admin-auth.is-signed-in{justify-content:space-between}.admin-auth form{flex-direction:column;align-items:stretch}.orders-header-inner{padding:18px}.orders-header nav{gap:2px}.orders-header nav a{padding:8px}.commerce-admin{padding:0 18px 36px;margin-top:26px}.commerce-admin h1{font-size:30px}.commerce-admin section,.commerce-admin article{padding:18px}.commerce-admin .filter-row,.commerce-admin .heading-row{flex-direction:column;align-items:stretch}.commerce-admin .counts{gap:8px}.commerce-admin .count{padding:12px;font-size:12px}.commerce-admin .detail-grid,.commerce-admin .totals{grid-template-columns:1fr}.commerce-admin .filter-row select{width:100%}}
-  @media(max-width:600px){.commerce-admin .count span{display:block;min-height:38px}.commerce-admin #commerce-list table,.commerce-admin #commerce-list tbody{display:block}.commerce-admin #commerce-list thead{display:none}.commerce-admin #commerce-list tr{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);padding:12px 0}.commerce-admin #commerce-list td{border:0;padding:10px 4px;min-width:0;overflow-wrap:anywhere}.commerce-admin #commerce-list td::before{content:attr(data-label);display:block;font-size:11px;font-weight:600;color:var(--muted);margin-bottom:5px}.commerce-admin #commerce-list td:last-child{grid-column:1/-1}.commerce-admin #commerce-list td button{width:100%;white-space:normal}}
-  .commerce-admin .supplier-setup{padding:16px 18px;background:#fff7e8;border:1px solid #e5d7b6;border-radius:10px;font-size:13px}.commerce-admin .supplier-setup p{margin:6px 0}.commerce-admin .lifecycle{padding:0;list-style:none;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin:24px 0}.commerce-admin .lifecycle li{padding:12px 10px;border-top:3px solid var(--line);font-size:12px;color:var(--muted)}.commerce-admin .lifecycle li.complete{border-color:var(--accent);color:var(--accent)}.commerce-admin .lifecycle li.current{border-color:#b78635;color:#795d27;background:#fff7e8}.commerce-admin .lifecycle li strong{display:block;font-size:13px;margin-top:6px}.commerce-admin .lifecycle-warning{padding:12px 14px;border-left:3px solid #b78635;background:#fff7e8;font-size:13px}.commerce-admin .tracking-list{padding-left:20px;font-size:13px}@media(max-width:800px){.commerce-admin .lifecycle{grid-template-columns:1fr}.commerce-admin .lifecycle li{border-top:0;border-left:3px solid var(--line);display:flex;gap:12px;align-items:center}.commerce-admin .lifecycle li strong{margin:0}}
-  .commerce-admin .sample-banner{padding:18px;background:#eef3e9;border:2px solid var(--accent);border-radius:12px;margin:18px 0}.commerce-admin .sample-banner strong{display:block}.commerce-admin .sample-banner p{margin:6px 0}.commerce-admin .sample-artwork{display:grid;place-items:center;min-height:160px;max-width:220px;background:#f7eee1;border:10px solid #77513b;border-radius:4px;font-size:58px;margin:16px 0}.commerce-admin .sample-stage{display:grid;gap:6px;margin:0}
+  .nav-count{display:inline-block;min-width:20px;margin-left:6px;padding:0 6px;border-radius:10px;background:#b4532a;color:#fff;font-size:12px;text-align:center}
+  .commerce-admin{max-width:1100px;margin:32px auto;padding:0 28px 60px}
+  .commerce-admin h1{font:400 2.3rem Georgia,serif;margin:0 0 1rem}
+  .commerce-admin h2{font:400 1.4rem Georgia,serif;margin:0 0 .75rem}
+  .commerce-admin h3{font-size:15px;margin:0 0 .5rem}
+  .muted{color:var(--muted)}
+  #commerce-status{min-height:1.4em;color:var(--muted);margin:.25rem 0 .75rem}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+  .chip{font:inherit;padding:7px 14px;border-radius:20px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+  .chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+  .search{margin-left:auto;font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;width:min(280px,100%)}
+  table.orders{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .orders th{font-size:12px;font-weight:600;color:var(--muted);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .orders td{padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+  .orders tbody tr{cursor:pointer}.orders tbody tr:hover{background:#fafbf7}
+  .orders tr:last-child td{border-bottom:0}
+  .who{display:flex;align-items:center;gap:12px}
+  .who img,.thumb-empty{width:40px;height:52px;object-fit:cover;border-radius:4px;background:#eceee6;flex:none}
+  .who small,.cell small{display:block;color:var(--muted);font-size:13px}
+  .pill{display:inline-block;padding:3px 10px;border-radius:12px;font-size:13px;white-space:nowrap}
+  .pill.you{background:#fbe9d9;color:#8a3f12;font-weight:600}.pill.going{background:#e6eef7;color:#1e4b78}.pill.done{background:#e3f0df;color:#2c5b23}.pill.quiet{background:#eeefea;color:#555}
+  .empty{background:#fff;border:1px solid var(--line);border-radius:12px;padding:28px;text-align:center}
+  button.primary,button.secondary,a.button{font:inherit;font-weight:600;padding:9px 16px;border-radius:8px;cursor:pointer;text-decoration:none;display:inline-block}
+  button.primary{background:var(--accent);color:#fff;border:1px solid var(--accent)}
+  button.secondary,a.button{background:#fff;color:var(--accent);border:1px solid #bdcbbc}
+  button:disabled{opacity:.55;cursor:wait}
+  button.link{background:none;border:0;padding:0;font:inherit;color:var(--accent);text-decoration:underline;cursor:pointer}
+  .card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;margin:16px 0}
+  .card.alert{background:#fff7ef;border-color:#efc9a4}
+  .detail-head{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:baseline}
+  .steps{list-style:none;padding:0;margin:0 0 .5rem;display:flex;flex-wrap:wrap;gap:6px 18px}
+  .steps li{color:#9a9c93}.steps li.complete{color:#2c5b23}.steps li.current{color:var(--ink);font-weight:600}
+  .item{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+  .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .compare{margin:0}.compare>div{aspect-ratio:3/4;overflow:hidden;background:#eceee6;border-radius:6px;cursor:zoom-in}
+  .compare img{display:block;width:100%;height:100%;object-fit:contain;transition:transform .2s}.compare img.zoomed{transform:scale(3.5);cursor:zoom-out}
+  .compare figcaption{font-size:13px;margin-top:4px;font-weight:600}
+  .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .ok{color:#2c5b23;font-weight:600}.warn{color:#8a5a00;font-weight:600}.bad{color:#9a2f1f}
+  .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+  .example-banner{background:#eef3ff;border:1px solid #b9c8ee;border-radius:10px;padding:10px 14px;margin-bottom:14px}
+  details.more{margin-top:24px}details.more>summary{cursor:pointer;color:var(--accent);font-weight:600}
+  details.more label{display:block;margin:.6rem 0}details.more input,details.more textarea{display:block;width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:#f5f6f1;padding:12px;border-radius:8px}
+  @media(max-width:760px){.orders thead{display:none}.orders tr{display:grid;grid-template-columns:1fr 1fr}.orders td{border:0}.orders tr{border-bottom:1px solid var(--line)}.item,.pair{grid-template-columns:1fr}.orders-header-inner{flex-direction:column;align-items:start}}
+/* admin-brand:start — shared look for every admin page. Matches the storefront brand; spacing on a 4px grid. */
+:root{color-scheme:light;--ink:#151515;--muted:#676763;--line:#e4e3df;--paper:#f4f3f0;--surface:#fff;--accent:#151515;
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--s8:32px;--s10:40px;--s12:48px;--radius:4px;
+  --font:Arial,Helvetica,sans-serif}
+body{background:var(--paper)!important;color:var(--ink)!important;font:14px/20px var(--font)!important;position:relative}
+/* One top bar: wordmark, menu, and sign-out on the same line. */
+.operations-header,.orders-header{background:var(--surface)!important;border:0!important;border-bottom:1px solid var(--line)!important}
+.operations-header-inner,.orders-header-inner{max-width:1120px!important;height:64px;margin:0 auto!important;padding:0 var(--s6)!important;
+  display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:flex-start!important;gap:var(--s10)!important}
+.operations-brand,.orders-brand{font:900 22px/24px var(--font)!important;letter-spacing:-1.2px!important;color:var(--ink)!important;text-decoration:none!important;white-space:nowrap}
+.operations-brand span,.orders-brand span{display:none!important}
+.operations-header nav,.orders-header nav{display:flex!important;gap:var(--s6)!important;height:64px;align-items:stretch}
+.operations-header nav a,.orders-header nav a{display:flex!important;align-items:center;padding:0!important;border-radius:0!important;background:none!important;
+  font:14px/20px var(--font)!important;color:var(--muted)!important;text-decoration:none!important;border-bottom:2px solid transparent}
+.operations-header nav a:hover,.orders-header nav a:hover{color:var(--ink)!important}
+.operations-header nav a[aria-current],.orders-header nav a[aria-current]{color:var(--ink)!important;font-weight:700!important;border-bottom-color:var(--ink)}
+.nav-count{margin-left:var(--s2)!important;min-width:20px;height:20px;line-height:20px;padding:0 6px!important;border-radius:10px!important;background:#b4532a!important;font:700 12px/20px var(--font)!important}
+.admin-auth.is-signed-in{position:absolute!important;top:0;right:max(var(--s6),calc((100vw - 1120px)/2 + var(--s6)));height:64px;margin:0!important;padding:0!important;
+  max-width:none!important;background:none!important;border:0!important;z-index:3;display:flex!important;align-items:center}
+.admin-auth.is-signed-in p{display:none!important}
+.admin-auth.is-signed-in button{border:0!important;background:none!important;padding:0!important;color:var(--muted)!important;font:14px/20px var(--font)!important;cursor:pointer}
+.admin-auth.is-signed-in button:hover{color:var(--ink)!important}
+.admin-auth:not(.is-signed-in){max-width:400px!important;margin:var(--s12) auto!important;padding:var(--s6)!important;background:var(--surface)!important;
+  border:1px solid var(--line)!important;border-radius:8px!important}
+.admin-auth:not(.is-signed-in) form{display:grid!important;gap:var(--s3)!important;margin-top:var(--s4)!important}
+.admin-auth input{height:40px;padding:0 var(--s3)!important;border:1px solid var(--line)!important;border-radius:var(--radius)!important;font:14px var(--font)!important}
+.admin-auth:not(.is-signed-in) button{height:40px;background:var(--ink)!important;color:#fff!important;border:0!important;border-radius:var(--radius)!important;font:700 14px var(--font)!important}
+/* Page frame and type. */
+:is(#operations-admin,#commerce-admin){max-width:1120px!important;margin:0 auto!important;padding:var(--s8) var(--s6) var(--s12)!important;font:14px/20px var(--font)!important;color:var(--ink)!important}
+:is(#operations-admin,#commerce-admin) :is(h1,h2,h3,h4){font-family:var(--font)!important;color:var(--ink)!important;letter-spacing:-.02em}
+:is(#operations-admin,#commerce-admin) h1{font-size:28px!important;line-height:32px!important;font-weight:700!important;margin:0 0 var(--s6)!important}
+:is(#operations-admin,#commerce-admin) h2{font-size:18px!important;line-height:24px!important;font-weight:700!important;margin:0 0 var(--s3)!important}
+:is(#operations-admin,#commerce-admin) h3{font-size:14px!important;line-height:20px!important;font-weight:700!important;margin:0 0 var(--s2)!important;letter-spacing:0}
+:is(#operations-admin,#commerce-admin) p{margin:0 0 var(--s2)}
+:is(#operations-admin,#commerce-admin) .eyebrow{font:700 11px/16px var(--font)!important;letter-spacing:.08em!important;color:var(--muted)!important;text-transform:uppercase}
+:is(#operations-admin,#commerce-admin) :is(.muted,.note,.metric-description,.report-caption,.chart-caption){color:var(--muted)!important}
+:is(#operations-admin,#commerce-admin) a{color:var(--ink)}
+/* Surfaces: white cards, hairline border, 8px corners, 20px padding. */
+:is(#operations-admin,#commerce-admin) :is(.panel,.metric-card,.card,.empty,.status-line){background:var(--surface)!important;border:1px solid var(--line)!important;
+  border-radius:8px!important;padding:var(--s5)!important;box-shadow:none!important}
+:is(#operations-admin,#commerce-admin) .metric-card.is-profit{background:var(--surface)!important}
+:is(#operations-admin,#commerce-admin) .dashboard-grid,:is(#operations-admin,#commerce-admin) .metrics{gap:var(--s4)!important;margin-bottom:var(--s4)!important}
+:is(#operations-admin,#commerce-admin) .metric-label{font:700 13px/20px var(--font)!important;color:var(--muted)!important}
+:is(#operations-admin,#commerce-admin) .number{font:700 28px/32px var(--font)!important;letter-spacing:-.02em;margin:var(--s2) 0!important}
+:is(#operations-admin,#commerce-admin) .card.alert{background:#fff8f1!important;border-color:#f0d3b8!important}
+/* Controls: 36px tall, 4px corners, black primary like the storefront. */
+:is(#operations-admin,#commerce-admin) :is(button,a.button){font:700 14px/20px var(--font)!important;border-radius:var(--radius)!important;min-height:36px;padding:var(--s2) var(--s4)!important;box-shadow:none!important}
+:is(#operations-admin,#commerce-admin) :is(button.primary,.form-actions button:not(.secondary),#operations-refresh){background:var(--ink)!important;color:#fff!important;border:1px solid var(--ink)!important}
+:is(#operations-admin,#commerce-admin) :is(button.secondary,a.button){background:var(--surface)!important;color:var(--ink)!important;border:1px solid var(--line)!important}
+:is(#operations-admin,#commerce-admin) button.link{min-height:0;padding:0!important;border:0!important;background:none!important;color:var(--ink)!important;text-decoration:underline;font-weight:400!important}
+:is(#operations-admin,#commerce-admin) :is(input,select,textarea){font:14px/20px var(--font)!important;min-height:36px;padding:var(--s2) var(--s3)!important;border:1px solid var(--line)!important;border-radius:var(--radius)!important;background:var(--surface)!important;color:var(--ink)!important}
+:is(#operations-admin,#commerce-admin) .chip{border-radius:18px!important;font-weight:400!important}
+:is(#operations-admin,#commerce-admin) .chip[aria-pressed=true]{background:var(--ink)!important;color:#fff!important;border-color:var(--ink)!important}
+/* Orders table. */
+#commerce-admin table.orders{border-radius:8px!important}
+#commerce-admin .orders th{font:700 12px/16px var(--font)!important;color:var(--muted)!important;padding:var(--s3) var(--s4)!important}
+#commerce-admin .orders td{padding:var(--s3) var(--s4)!important}
+#commerce-admin .pill{border-radius:var(--radius)!important;padding:2px var(--s2)!important;font:700 12px/16px var(--font)!important}
+#commerce-admin .pill.going{background:#eef0f2!important;color:#3a4652!important}
+#commerce-admin .pill.done{background:#e8f0e4!important;color:#2c5b23!important}
+#commerce-admin .pill.quiet{background:var(--paper)!important;color:var(--muted)!important}
+#commerce-admin .example-banner{background:var(--surface)!important;border:1px dashed var(--muted)!important;border-radius:8px!important;padding:var(--s3) var(--s4)!important}
+/* Overview: quieter header and badge. */
+#operations-admin .environment{border-radius:var(--radius)!important;padding:var(--s1) var(--s2)!important;font:700 12px/16px var(--font)!important;background:#fbf3e2!important;color:#7a5410!important;border:0!important}
+#operations-admin .page-heading p{color:var(--muted)!important}
+@media(max-width:760px){.operations-header-inner,.orders-header-inner{gap:var(--s4)!important;padding:0 var(--s4)!important}
+  .operations-brand,.orders-brand{font-size:18px!important}.admin-auth.is-signed-in{right:var(--s4)}
+  :is(#operations-admin,#commerce-admin){padding:var(--s6) var(--s4) var(--s10)!important}}
+#operations-admin .page-heading .eyebrow{display:none!important}
+#operations-admin .page-heading h1{margin-bottom:var(--s2)!important}
+#commerce-admin #commerce-view>button.link{display:block;margin:0 0 var(--s4)!important}
+#commerce-admin .example-banner{margin:0 0 var(--s4)!important}
+#commerce-admin .detail-head{margin:0 0 var(--s4)}#commerce-admin .detail-head h1{margin:0!important}
+#commerce-admin .card{margin:0 0 var(--s4)!important}
+/* Filters are tabs, not buttons: only real actions get the black fill. */
+#commerce-admin .toolbar{border-bottom:1px solid var(--line);gap:var(--s6)!important;margin-bottom:var(--s4)!important;align-items:flex-end!important}
+#commerce-admin .toolbar .chip{min-height:0!important;padding:var(--s2) 0 var(--s3)!important;margin-bottom:-1px;border:0!important;border-bottom:2px solid transparent!important;
+  border-radius:0!important;background:none!important;color:var(--muted)!important;font-weight:400!important}
+#commerce-admin .toolbar .chip:hover{color:var(--ink)!important}
+#commerce-admin .toolbar .chip[aria-pressed=true]{background:none!important;color:var(--ink)!important;font-weight:700!important;border-bottom-color:var(--ink)!important}
+#commerce-admin .toolbar .search{margin:0 0 var(--s2) auto!important}
+/* admin-brand:end */
 </style>
 <script src="/commerce-admin.js" defer></script>
 </head>
 <body>
-<header class="orders-header"><div class="orders-header-inner"><a class="orders-brand" href="/admin">companion piece<span>Business dashboard</span></a><nav aria-label="Administration"><a href="/admin">Overview</a><a href="/admin/orders" aria-current="page">Orders</a><a href="/admin/print">Artwork</a><a href="/admin#costs">Costs & profitability</a><a href="/admin#settings">Tools</a><a href="/">Storefront ↗</a></nav></div></header>
+<header class="orders-header"><div class="orders-header-inner"><a class="orders-brand" href="/admin">companion piece<span>Business dashboard</span></a><nav aria-label="Administration"><a href="/admin">Overview</a><a href="/admin/orders" aria-current="page">Orders<span class="nav-count" id="commerce-nav-count" hidden></span></a><a href="/">Storefront ↗</a></nav></div></header>
 <main class="commerce-admin" id="commerce-admin">
-  <div class="heading-row"><div><p class="eyebrow">Your customer orders</p><h1>Orders</h1><p class="note">Track purchases, review held orders, and manage fulfillment or refunds.</p></div><a href="/admin">← Business overview</a></div>
-  <div class="toolbar"><button type="button" class="secondary" id="commerce-sample">View sample order</button><button type="button" class="secondary" id="commerce-exit-sample" hidden>Exit sample preview</button><label class="sample-stage" id="commerce-sample-stage-wrap" hidden>Preview stage<select id="commerce-sample-stage"><option value="production">In production</option><option value="shipped" selected>Shipped</option><option value="delivered">Delivered</option><option value="review">Needs artwork review</option></select></label></div>
-  <div class="sample-banner" id="commerce-sample-banner" hidden><strong>Sample preview · fictional data · read-only</strong><p>No real customer, payment, supplier connection, or shipment. Nothing is saved, sent, charged, or manufactured. These sample amounts do not enter your business metrics.</p></div>
-  <div class="status-wrap" id="commerce-status-wrap"><p role="status" aria-live="polite" id="commerce-status">Sign in above to view orders.</p><button type="button" class="secondary" id="commerce-connect" hidden>Try again</button></div>
-  <div id="commerce-controls" hidden>
-    <div id="commerce-supplier-setup" class="supplier-setup"></div>
-    <div id="commerce-counts" class="counts" aria-label="Loaded order summary"></div>
-    <section aria-labelledby="commerce-list-heading"><h2 id="commerce-list-heading">Recent orders</h2>
-      <p class="note" id="commerce-list-caption">Latest 100 orders in this project. Filters apply to this loaded list.</p>
-      <div class="toolbar filter-row"><label>Search orders<input id="commerce-search" type="search" placeholder="Customer name or order reference"></label><label>Show<select id="commerce-filter"><option value="all">All orders</option><option value="attention">Needs attention</option><option value="paid">Paid</option><option value="production">In production</option><option value="shipped">Shipped</option><option value="delivered">Delivered</option><option value="refunded">Refunded</option></select></label><button type="button" id="commerce-refresh">Update orders</button></div><div id="commerce-list" class="scroll"></div></section>
-    <div id="commerce-details"></div>
-    <details id="commerce-advanced"><summary>Advanced tools & order reference lookup</summary><form id="commerce-lookup"><label>Full order reference (UUID)<input id="commerce-order" required maxlength="36" autocomplete="off"></label><button>Open order</button></form><button type="button" class="secondary" id="commerce-webhooks">Review failed payment updates</button><div id="commerce-events"></div></details>
-  </div>
-  <details class="note"><summary>How order actions and financial records work</summary><h2>Financial records</h2>
-    <p>Procurement and checkout cost snapshots are estimates fixed at purchase, not actual reconciled profit.
-      Compare supplier invoices, shipping invoices, Stripe balance transaction fees, generation and print-processing expenses manually;
-      retain the evidence and adjustments in the operations ledger. This desk does not overwrite snapshots or book actual costs.</p>
-    <p>Refund requests reserve the amount immediately. Validated Stripe responses bind a nonfinancial refund ID; only verified webhooks settle payment state.
-      After a service failure, retry the same request ID with its original amount and reason—never create a replacement request.
-      Unbound attempts aged 23 hours or more require Stripe reconciliation; ambiguous or missing matches stay held for manual review.</p>
-    <p>Authorized order inspection includes the actual persisted shipping address and approved supplier geometry.
-      Shipping review resolution confirms that address without changing it. Fulfillment stays held until a separate release action.</p>
-  </details>
+  <p role="status" aria-live="polite" id="commerce-status">Sign in above to see your orders.</p>
+  <div id="commerce-view"></div>
 </main>
 </body>
 </html>

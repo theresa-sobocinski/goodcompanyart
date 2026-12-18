@@ -1,10 +1,6 @@
-import { storefrontSource } from '../../../lib/server/storefront';
-import StorefrontClient from '../../storefront-client';
+import { redirect } from 'next/navigation';
 
-// This shell contains no customer data. All admin data/actions require verified
-// Supabase bearer identity plus PRINT_ADMIN_USER_IDS in the existing adapter.
-export default async function PrintAdmin() {
-  const { styles, markup } = await storefrontSource(true);
-  return <><style dangerouslySetInnerHTML={{ __html: styles }} />
-    <div dangerouslySetInnerHTML={{ __html: markup }} /><StorefrontClient admin /></>;
+// Print approval now lives inside each order on the Orders page.
+export default function PrintAdmin() {
+  redirect('/admin/orders');
 }

@@ -60,18 +60,28 @@ async function actionRpc(client, name, args) {
 
 async function orders(client,env) {
   const tracking = supplierTrackingConfiguration(env);
-  const list = checked(await client.from('gallery_orders').select(ORDER_FIELDS)
+  const list = checked(await client.from('gallery_orders').select(`${ORDER_FIELDS},items`)
     .order('created_at', { ascending: false }).limit(100));
   if (!list.length) return { list: [],tracking };
   const ids = list.map(row => row.id);
-  const [checkouts, payments, fulfillments, progress] = await Promise.all([
+  const [checkouts, payments, fulfillments, progress, jobs, shipments] = await Promise.all([
     client.from('checkout_sessions').select('order_id,payment_status,fulfillment_status,tax_status,risk_hold,shipping_review')
       .in('order_id', ids).limit(100).then(checked),
     client.from('payments').select('order_id,status').in('order_id', ids).limit(100).then(checked),
     client.from('print_fulfillments').select('order_id,shipping_address,manual_hold,status,supplier_order_id,supplier_status')
       .in('order_id', ids).limit(100).then(checked),
     client.from('supplier_order_progress').select('order_id,snapshot,last_checked_at,last_error').in('order_id',ids).limit(100).then(checked),
+    client.from('print_preparation_jobs').select('order_id,status').in('order_id', ids).limit(500).then(checked),
+    client.from('shipments').select('order_id,carrier,tracking_number,tracking_url,status,shipped_at,delivered_at').in('order_id', ids).limit(500).then(checked),
   ]);
+  // One signed thumbnail per order, requested in a single storage call.
+  const firstItem = row => (row.items || [])[0] || {};
+  const previewPaths = [...new Set(list.map(row => firstItem(row).previewStoragePath).filter(path => typeof path === 'string' && path))];
+  const thumbs = new Map();
+  if (previewPaths.length) {
+    const signedUrls = await client.storage.from('artworks').createSignedUrls(previewPaths, 300);
+    for (const entry of signedUrls.data || []) if (!entry.error && entry.signedUrl) thumbs.set(entry.path, entry.signedUrl);
+  }
   const checkoutById = new Map(checkouts.map(row => [row.order_id, row]));
   const paymentById = new Map(payments.map(row => [row.order_id, row]));
   const fulfillmentById = new Map(fulfillments.map(row => [row.order_id, row]));
@@ -82,7 +92,13 @@ async function orders(client,env) {
     customerName: typeof fulfillmentById.get(row.id)?.shipping_address?.name === 'string'
       ? fulfillmentById.get(row.id).shipping_address.name.slice(0,200) : null,
     fulfillment: pick(fulfillmentById.get(row.id), ['status','manual_hold','supplier_status']),
-    lifecycle:orderLifecycle({order:row,payment:paymentById.get(row.id),fulfillment:fulfillmentById.get(row.id),progress:progressById.get(row.id),tracking}) })) };
+    lifecycle:orderLifecycle({order:row,payment:paymentById.get(row.id),fulfillment:fulfillmentById.get(row.id),progress:progressById.get(row.id),tracking}),
+    printsAwaitingApproval: jobs.filter(job => job.order_id === row.id && job.status === 'review').length,
+    printProblems: jobs.filter(job => job.order_id === row.id && ['held', 'failed'].includes(job.status)).length,
+    shipments: shipments.filter(item => item.order_id === row.id).map(item => pick(item, ['carrier','tracking_number','tracking_url','status','shipped_at','delivered_at'])),
+    summary: (row.items || []).map(item => ({ size: item.size, frame: item.frame, quantity: item.quantity, digital: item.digitalAddon === true })),
+    thumbnailUrl: thumbs.get(firstItem(row).previewStoragePath) || null,
+    items: undefined })) };
 }
 
 async function failedWebhooks(client) {
@@ -108,10 +124,16 @@ async function inspection(id, client, sign, env) {
     client.from('print_preparation_jobs').select('id,status,error_message,created_at,completed_at').eq('order_id',id).limit(100).then(checked),
     client.from('shipments').select('carrier,tracking_number,tracking_url,status,shipped_at,delivered_at,updated_at').eq('order_id',id).limit(100).then(checked),
   ]);
+  const [emails, contact] = await Promise.all([
+    // Email status is a convenience: never let it block opening an order.
+    client.from('customer_communication_jobs').select('kind,status,created_at,updated_at').eq('order_id', id)
+      .order('created_at', { ascending: false }).limit(50).then(checked).catch(() => []),
+    client.from('order_email_outbox').select('recipient').eq('order_id', id).eq('kind', 'confirmation').maybeSingle().then(checked).catch(() => null),
+  ]);
   const items = [];
   // Preserve immutable purchased identity/configuration/prices, never reprice or
   // substitute the artwork's current version. Private paths never cross HTTP.
-  for (const item of order.items || []) {
+  for (const [index, item] of (order.items || []).entries()) {
     let previewPath = item.previewStoragePath;
     if (!previewPath && UUID.test(item.artworkVersionId || '')) {
       const version = checked(await client.from('artwork_versions').select('preview_storage_path')
@@ -119,7 +141,16 @@ async function inspection(id, client, sign, env) {
       previewPath = version?.preview_storage_path;
     }
     const snapshot = Object.fromEntries(ITEM_FIELDS.filter(key => Object.hasOwn(item, key)).map(key => [key, item[key]]));
-    items.push({ ...snapshot, previewUrl: await sign('artworks', previewPath) });
+    // Paid digital copies: a short-lived download of the exact file the customer bought.
+    let digitalDownloadUrl = null;
+    const paid = ['paid', 'partially_refunded', 'disputed'].includes(payment?.status);
+    if (item.digitalAddon === true && paid && typeof item.masterStoragePath === 'string' && item.masterStoragePath) {
+      const extension = (item.masterStoragePath.match(/\.(png|jpe?g|webp)$/i)?.[1] || 'png').toLowerCase();
+      const name = `companion-piece-${String(id).slice(0, 8)}-${index + 1}.${extension}`;
+      const link = await client.storage.from('artworks').createSignedUrl(item.masterStoragePath, 300, { download: name });
+      digitalDownloadUrl = link.error ? null : link.data?.signedUrl || null;
+    }
+    items.push({ ...snapshot, previewUrl: await sign('artworks', previewPath), digitalDownloadUrl });
   }
   if (checkout) checkout.product_snapshot = (checkout.product_snapshot || []).map(line => ({
     ...pick(line, ['lineNumber', 'orderItemId']),
@@ -133,6 +164,7 @@ async function inspection(id, client, sign, env) {
   if (fulfillment?.shipping_address) fulfillment.shipping_address = pick(fulfillment.shipping_address, ADDRESS_FIELDS);
   const tracking = supplierTrackingConfiguration(env);
   return { order: { ...order, items }, checkout, payment, refunds, fulfillment, audit, tracking, shipments, supplierHistory:history,
+    customerEmail: contact?.recipient || null, emails,
     lifecycle:orderLifecycle({order,payment,fulfillment,jobs,progress,tracking}),
     reconciliation: 'Costs shown are immutable estimates, not reconciled actuals. Manually compare supplier invoices, Stripe balance transaction fees, shipping, generation and print-processing expenses against these snapshots; retain evidence in the operations ledger. Refund and payment states are authoritative only after verified webhook processing.' };
 }

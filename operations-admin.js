@@ -99,6 +99,23 @@
     const scroll = add(details,'div'); scroll.className = 'scroll';
     table(scroll,daily.map(d => ({ date:dateLabel(d.date), netRevenue:money(d.metrics.netRevenueCents), paidOrders:d.metrics.orders, profitAfterAds:money(d.metrics.profitAfterAdsCents) })),['date','netRevenue','paidOrders','profitAfterAds'],{labels:{date:'Date',netRevenue:'Revenue',paidOrders:'Paid orders',profitAfterAds:'Estimated profit'}});
   }
+  // Count of orders waiting on you, shown next to Orders in the menu. Best effort only.
+  async function ordersNeedingYou() {
+    try {
+      const session = await auth()?.getSession?.();
+      const token = session?.data?.session?.access_token;
+      if (!token) return;
+      const response = await fetch('/api/admin/orders', { cache: 'no-store', headers: { authorization: `Bearer ${token}` } });
+      if (!response.ok) return;
+      const { list = [] } = await response.json();
+      const count = list.filter(row => row.payment?.status !== 'refunded' && (row.fulfillment?.manual_hold || row.fulfillment?.status === 'held' ||
+        row.printsAwaitingApproval || row.printProblems || row.checkout?.shipping_review || row.fulfillment?.supplier_status === 'PendingFulfillmentAction')).length;
+      const badge = document.getElementById('operations-nav-count');
+      const link = document.getElementById('operations-needs-link');
+      if (badge) { badge.textContent = String(count); badge.hidden = !count; }
+      if (link) link.textContent = count ? `${count} order${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} you →` : 'No orders need you right now →';
+    } catch { /* The count is a convenience; the Orders page is the source of truth. */ }
+  }
   async function load() {
     if (loading) return;
     loading = true;
@@ -111,6 +128,7 @@
     const [data,costs] = await Promise.all([api('?' + query),api('/costs')]);
     if (revision !== generation) return;
     connected = true; find('content').hidden = false;
+    void ordersNeedingYou();
     find('environment').textContent = data.livemode ? 'Live business data' : 'Test data · not real sales'; find('environment').classList.toggle('is-live',data.livemode);
     find('report-caption').textContent = `${dateLabel(find('start').value)} – ${dateLabel(find('end').value)} · Compared with the previous ${data.daily.length} days · USD · Dates use UTC`;
     find('freshness').textContent = data.sync?.last_success_at ? `Last complete provider update: ${dateLabel(data.sync.last_success_at)}. Your access: ${humanize(data.role)}.` : `Provider data has not had a complete update yet. Your access: ${humanize(data.role)}.`;

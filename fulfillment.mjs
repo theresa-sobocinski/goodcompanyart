@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { performance } from 'node:perf_hooks';
+import sharp from 'sharp';
 import { pathToFileURL } from 'node:url';
 import { db, checked } from './gallery.mjs';
 import { PRINT_SPEC, printGeometry, visibleArea } from './print-spec.mjs';
@@ -94,6 +95,8 @@ function cacheKey(version, g, profile) {
 async function verifiedPrint(file, line, profile) {
   gate(file.artwork_version_id === line.version.id && file.cache_key === cacheKey(line.version, line.g, profile) &&
     file.validation_status === 'passed', 'print_file_identity_mismatch');
+  // Never send a stretched low-detail file: it must be upscaled or already have enough native detail.
+  gate(Boolean(file.validation_results?.upscale) || Number(file.source_ppi) >= PRINT_SPEC.supplierMinPpi, 'print_not_upscaled');
   const pdf = await asset(file.storage_path);
   gate(sha256(pdf) === file.content_hash && pdf.length === Number(file.file_size_bytes), 'print_file_checksum_mismatch');
   try {
@@ -127,6 +130,10 @@ async function prepare(job, profile) {
       catch (error) { throw new Hold(error instanceof UpscaleFidelityError ? 'upscale_changed_artwork' : 'print_upscale_failed'); }
     }
     const scale = upscale ? UPSCALE_SCALE : 1;
+    if (!upscale) {
+      const { width, height } = printGeometry(item.size);
+      gate(Math.min(version.width_px / width, version.height_px / height) >= PRINT_SPEC.supplierMinPpi, 'print_upscale_required');
+    }
     let print;
     try { print = await renderPrintFile(upscale ? upscale.master : master, item.size, profile); }
     catch { throw new Hold('master_or_print_validation_failed'); }
@@ -143,6 +150,16 @@ async function prepare(job, profile) {
       if (!/already exists|duplicate|resource exists/i.test(upload.error.message)) checked(upload);
       gate(sha256(await asset(storagePath)) === print.hash, 'stored_print_checksum_mismatch');
     }
+    // Review copy of exactly what goes into the PDF, for the side-by-side check in print admin.
+    // Display only: a failure here never blocks the order.
+    let reviewImage = null;
+    try {
+      const jpeg = await sharp(upscale ? upscale.master : master, { limitInputPixels: 64_000_000 })
+        .resize({ height: 2400, withoutEnlargement: true }).withIccProfile('srgb').jpeg({ quality: 85 }).toBuffer();
+      const path = storagePath.replace(/\.pdf$/, '-review.jpg');
+      const saved = await bucket().upload(path, jpeg, { contentType: 'image/jpeg', upsert: true });
+      if (!saved.error) reviewImage = path;
+    } catch {}
     const insert = await db.from('print_files').insert({
       artwork_version_id: version.id, product_variant_id: variant.id, storage_path: storagePath, cache_key: key,
       trim_width_inches: g.width, trim_height_inches: g.height, trim_width_px: g.trimWidth, trim_height_px: g.trimHeight,
@@ -152,7 +169,7 @@ async function prepare(job, profile) {
       file_size_bytes: print.fileSize, content_hash: print.hash, upscale_factor: Math.max(1, g.targetPpi / nativePpi),
       upscale_method: upscale ? `${upscale.method}+${print.upscaleMethod}` : print.upscaleMethod, processing_version: PRINT_SPEC.processingVersion, print_spec_version: PRINT_SPEC.version,
       validation_status: 'passed', validation_results: { decode: true, dimensions: true, bleed: true, flattened: true,
-        embeddedIcc: true, transparentPixels: false, qualityFlags,
+        embeddedIcc: true, transparentPixels: false, qualityFlags, reviewImage,
         ...(upscale ? { upscale: { method: upscale.method, upscaledPixels: [upscale.width, upscale.height],
           upscaledPpi: print.sourcePpi, fidelity: upscale.fidelity } } : {}) },
       processing_cost: estimate((performance.now() - started) / 1000, 'PRINT_PROCESSING_USD_PER_SECOND'),

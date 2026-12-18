@@ -4,32 +4,56 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>companion piece print review</title>
+<title>companion piece · print orders</title>
 <style>
-  body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#242623;background:#faf9f6}
-  form,section,article{margin:1rem 0;padding:1rem;background:white;border:1px solid #d7d6cf;border-radius:8px}
-  input,button{font:inherit;margin:.25rem;padding:.45rem;max-width:95%}
-  label{display:block}
-  a{margin-right:1rem;display:inline-block}
-  pre{white-space:pre-wrap;overflow-wrap:anywhere}
-  figure{position:relative;display:inline-block;width:min(70vw,300px);margin:1rem 0}
-  figure img{display:block;width:100%;aspect-ratio:3/4}
-  .guide{position:absolute;pointer-events:none;border:2px dashed gold;box-shadow:0 0 0 1px #111}
-  .visible{border-color:cyan}
+  body{font:16px/1.45 system-ui,-apple-system,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1d1d1b;background:#faf9f6}
+  h1{font-size:28px;margin:.5rem 0 1rem}
+  h2{font-size:19px;margin:0 0 .25rem}
+  .muted{color:#6b6a64;margin:.25rem 0}
+  .ok{color:#2f6b2f;font-weight:600}
+  .warn{color:#8a5a00;font-weight:600}
+  .problem{color:#9a2f1f}
+  #status{min-height:1.4em;color:#6b6a64}
+  .stage{margin:1.5rem 0}
+  .order-card{display:flex;align-items:center;gap:14px;width:100%;text-align:left;margin:.5rem 0;padding:12px 14px;
+    background:#fff;border:1px solid #dddbd3;border-radius:10px;cursor:pointer;font:inherit;color:inherit}
+  .order-card:hover{border-color:#1d1d1b}
+  .order-card img{width:54px;height:72px;object-fit:cover;border-radius:4px;background:#eee;flex:none}
+  .order-text{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+  .order-text .muted,.order-text .problem{margin:0;font-size:14px}
+  .go{font-weight:600;white-space:nowrap}
+  .stage-needs_approval .order-card{border-color:#1d1d1b}
+  .print-card,.notice{background:#fff;border:1px solid #dddbd3;border-radius:10px;padding:18px;margin:1rem 0}
+  .notice{background:#fff8e8;border-color:#e7cf96}
+  .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:.75rem 0}
+  .compare{margin:0}
+  .compare>div{aspect-ratio:3/4;overflow:hidden;background:#eee;cursor:zoom-in;border-radius:6px}
+  .compare img{display:block;width:100%;height:100%;object-fit:contain;transition:transform .2s}
+  .compare img.zoomed{transform:scale(3.5);cursor:zoom-out}
+  .compare figcaption{font-size:14px;margin-top:6px;font-weight:600}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:.75rem}
+  button.primary,button.secondary{font:inherit;font-weight:600;padding:.7rem 1.2rem;border-radius:8px;cursor:pointer}
+  button.primary{background:#1d1d1b;color:#fff;border:1px solid #1d1d1b}
+  button.secondary{background:#fff;color:#1d1d1b;border:1px solid #bdbbb2}
+  button:disabled{opacity:.5;cursor:progress}
+  button.link{background:none;border:0;padding:0;font:inherit;color:#1d1d1b;text-decoration:underline;cursor:pointer}
+  .more{margin:2rem 0;color:#6b6a64}
+  .more a{margin-right:1rem;display:inline-block}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+  .example-banner{background:#eef3ff;border:1px solid #b9c8ee;border-radius:8px;padding:10px 14px;margin:.75rem 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .example-tag{align-self:flex-start;font-size:11px;font-weight:700;letter-spacing:.06em;color:#2b4aa0;background:#eef3ff;border:1px solid #b9c8ee;border-radius:4px;padding:1px 6px;margin-top:2px}
+  .progress{background:#fff;border:1px solid #dddbd3;border-radius:10px;padding:18px;margin:1rem 0}
+  .steps{list-style:none;padding:0;margin:.5rem 0 1rem;display:flex;flex-wrap:wrap;gap:6px 18px}
+  .step{display:flex;gap:6px;align-items:center;color:#9a988f}
+  .step.complete{color:#2f6b2f}
+  .step.current{color:#1d1d1b}
+  .dot{width:1.1em;text-align:center}
+    @media(max-width:600px){.pair{grid-template-columns:1fr}}
 </style>
 <script src="/print-admin.js" defer></script>
 </head>
 <body>
-<h1>Print review</h1>
-<form id="signin">
-  <label>Admin access token <input id="token" type="password" required autocomplete="off"></label>
-  <button>Connect</button>
-</form>
-<form id="lookup" hidden>
-  <label>Order ID <input id="order" required></label><button>Open order</button>
-</form>
 <p role="status" id="status"></p>
-<div id="list"></div>
-<div id="details"></div>
+<main id="view"></main>
 </body>
 </html>

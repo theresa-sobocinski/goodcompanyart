@@ -129,7 +129,9 @@ test('admin browser script parses, contains no credential inputs or fake metrics
   const html=await readFile(new URL('../operations-admin.html',import.meta.url),'utf8');
   assert.doesNotMatch(script,/innerHTML|Math\.random|localStorage/);
   assert.doesNotMatch(html,/type="password"/);
-  for (const label of ['Overview','Orders','Artwork','Costs & profitability','Tools']) assert.match(html,new RegExp('>'+label+'</a>'));
+  // Simplified menu: Overview, Orders (with a needs-you count) and the storefront.
+  assert.match(html,/>Overview<\/a>/); assert.match(html,/>Orders<span class="nav-count"/); assert.match(html,/>Storefront ↗<\/a>/);
+  for (const label of ['Artwork','Costs & profitability','Tools']) assert.doesNotMatch(html,new RegExp('>'+label+'</a>'));
   assert.match(html,/href="\/admin" aria-current="page"/);
   assert.doesNotMatch(html,/Customers · P1|Catalog · P1|Connect signed-in account/);
   assert.match(html,/Average order value is merchandise revenue/);
