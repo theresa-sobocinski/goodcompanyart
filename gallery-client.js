@@ -1735,8 +1735,11 @@
     objectUrl = null; pendingFile = null;
     $('#drop').innerHTML = '<span class="drop-icon"><i data-lucide="image-plus" aria-hidden="true"></i></span><button class="primary" id="choosePhoto" type="button">Choose a photo</button><span class="drop-or">or drag and drop here</span><span class="drop-formats">JPG, PNG, WebP, HEIC, HEIF &middot; Up to 20 MB</span>';
     window.lucide?.createIcons();
+    $('#drop').classList.remove('has-photo');
     $('#generate').disabled = true; $('#generate').hidden = true;
-    $('#changePhoto').hidden = true;
+    $('#uploadAdded').hidden = true;
+    $('.upload-tip').hidden = false;
+    $('#uploadStatus').classList.add('sr-only');
     $('#uploadStatus').textContent = '';
     $('#uploadError').textContent = '';
     $('#uploadWarning').textContent = '';
@@ -1752,19 +1755,20 @@
     $('#uploadInner').setAttribute('role', 'dialog');
     $('#uploadInner').setAttribute('aria-modal', 'true');
     $('#uploadInner').setAttribute('aria-labelledby', 'uploadTitle');
-    $('#uploadInner').innerHTML = `<button class="close" data-close="upload" aria-label="Close upload">&#215;</button><h2 id="uploadTitle">Upload your pet</h2><p class="upload-lede">One photo is all you need to personalize any of our designs.</p><div class="drop" id="drop"></div><input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif" hidden><button class="link" id="changePhoto" type="button" hidden>Choose a different photo</button><p class="upload-tip"><i data-lucide="info" aria-hidden="true"></i><span>Use a clear, well-lit photo of one pet with their face visible.</span></p><button class="primary full" id="generate" disabled hidden>Save photo</button><div class="upload-status" id="uploadStatus" role="status" aria-live="polite"></div><div class="upload-warning" id="uploadWarning"></div><div class="error" id="uploadError" role="alert"></div><p class="upload-privacy"><i data-lucide="lock" aria-hidden="true"></i><span>Your photo is private. No purchase necessary.</span></p>`;
+    $('#uploadInner').innerHTML = `<button class="close" data-close="upload" aria-label="Close upload">&#215;</button><h2 id="uploadTitle">Upload your pet</h2><p class="upload-lede">One photo is all you need to personalize any of our designs.</p><div class="drop" id="drop"></div><input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif" hidden><div class="upload-added" id="uploadAdded" hidden><span class="upload-added-label"><i data-lucide="circle-check" aria-hidden="true"></i>Photo added</span><span class="upload-added-actions"><button class="link" id="changePhoto" type="button">Change photo</button><button class="link" id="removePhoto" type="button">Remove</button></span></div><p class="upload-tip"><i data-lucide="info" aria-hidden="true"></i><span>Use a clear, well-lit photo of one pet with their face visible.</span></p><button class="primary full" id="generate" disabled hidden>Save photo</button><div class="upload-status sr-only" id="uploadStatus" role="status" aria-live="polite"></div><div class="upload-warning" id="uploadWarning"></div><div class="error" id="uploadError" role="alert"></div><p class="upload-privacy"><i data-lucide="lock" aria-hidden="true"></i><span>Your photo is private. No purchase necessary.</span></p>`;
     if (modalContext.page === 'set') {
       $('#uploadTitle').textContent = 'Personalize your gallery set';
       $('#uploadInner > p').textContent = 'Upload one photo to preview all ' + setQuantity + ' designs in your set.';
       $('#generate').textContent = 'Preview my gallery set';
     } else if (modalContext.page !== 'detail') {
-      $('#generate').textContent = 'Continue to artwork & frame →';
+      $('#generate').textContent = 'Choose artwork →';
     } else {
       $('#generate').textContent = 'Create preview →';
     }
     if (!generationAvailable() || (modalContext.page === 'detail' && !approvedDesign(modalContext.current.id))) {
       $('#generate').textContent = 'Save photo';
     }
+    $('#generate').dataset.label = $('#generate').textContent;
     resetFile(); open('upload'); $('#choosePhoto').focus();
     const drop = $('#drop');
     drop.ondragover = event => { event.preventDefault(); drop.classList.add('drag'); };
@@ -1773,6 +1777,7 @@
     $('#file').onchange = event => void chooseFile(event.target.files[0]);
     drop.onclick = event => { if (!uploadBusy && event.target.closest('#choosePhoto')) $('#file').click(); };
     $('#changePhoto').onclick = () => { if (!uploadBusy) $('#file').click(); };
+    $('#removePhoto').onclick = () => { if (!uploadBusy) { resetFile(); $('#choosePhoto').focus(); } };
     window.lucide?.createIcons();
   };
   async function chooseFile(file) {
@@ -1786,10 +1791,14 @@
     pendingFile = file;
     objectUrl = URL.createObjectURL(file);
     $('#drop').innerHTML = `<img src="${objectUrl}" alt="Selected pet">`;
+    $('#drop').classList.add('has-photo');
     $('#drop img').onerror = () => { $('#drop').innerHTML = `<strong>${esc(file.name)}</strong><div class="small">Photo selected</div>`; };
-    $('#generate').disabled = false;
-    $('#changePhoto').hidden = false;
-    $('#uploadStatus').textContent = 'Photo selected';
+    $('#uploadAdded').hidden = false;
+    $('.upload-tip').hidden = true;
+    $('#generate').textContent = $('#generate').dataset.label;
+    $('#generate').disabled = false; $('#generate').hidden = false;
+    $('#generate').focus();
+    $('#uploadStatus').textContent = 'Photo added';
     if (/\.(heic|heif)$/i.test(file.name) || ['image/heic','image/heif'].includes(file.type)) {
       $('#uploadStatus').textContent = 'Processing photo preview';
       try {
@@ -1804,17 +1813,16 @@
         objectUrl = URL.createObjectURL(Array.isArray(preview) ? preview[0] : preview);
         $('#drop').innerHTML = `<img src="${objectUrl}" alt="Selected pet">`;
       } catch { if (pendingFile === file) $('#uploadWarning').textContent = 'The photo will be converted securely during upload.'; }
-      if (pendingFile === file) $('#uploadStatus').textContent = 'Photo selected';
+      if (pendingFile === file) $('#uploadStatus').textContent = 'Photo added';
     }
-    // There is no separate save button: choosing a valid photo continues straight away.
-    if (pendingFile === file) void generate();
   }
   generate = async function () {
     if (!pendingFile || uploadBusy) return;
     uploadBusy = true;
-    $('#generate').disabled = true; $('#generate').hidden = true;
+    $('#generate').disabled = true;
     $('#uploadError').textContent = '';
-    $('#changePhoto').disabled = true;
+    $('#uploadStatus').classList.remove('sr-only');
+    $('#changePhoto').disabled = true; $('#removePhoto').disabled = true;
     try {
       if (!ready) await bootstrap;
       if (!ready) await refresh(true);
@@ -1860,12 +1868,13 @@
     } catch (error) {
       $('#uploadError').textContent = error.message || "Your photo couldn't be uploaded. Please try again.";
       $('#uploadStatus').textContent = error.code === 'generation_limit_reached' ? 'Generation limit reached' : 'Upload failed';
-      // Offer a retry for the same photo; "Choose a different photo" stays available too.
-      $('#generate').textContent = 'Try again'; $('#generate').hidden = false;
+      // Offer a retry for the same photo; "Change photo" and "Remove" stay available too.
+      $('#generate').textContent = 'Try again';
     } finally {
       uploadBusy = false;
       if ($('#generate')) $('#generate').disabled = false;
       if ($('#changePhoto')) $('#changePhoto').disabled = false;
+      if ($('#removePhoto')) $('#removePhoto').disabled = false;
     }
   };
 

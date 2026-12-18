@@ -119,9 +119,10 @@ async function detail(page) {
   await page.locator('nav [data-shop]').first().click();
   await page.locator('[data-product="oil-0"]').first().click();
 }
-// Choosing a photo continues straight away: the modal has no pet name field or save button.
+// Choosing a photo shows it as "Photo added"; the continue button then uploads it.
 async function uploadFile(page, bytes) {
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
+  await page.locator('#generate').click();
 }
 
 test('upload your pet saves photo first, then selecting artwork and frame loads only its preview', async ({ page }) => {
@@ -135,7 +136,10 @@ test('upload your pet saves photo first, then selecting artwork and frame loads 
   await expect(page.locator('#uploadInner')).toContainText('One photo is all you need to personalize any of our designs.');
   await expect(page.locator('#choosePhoto')).toBeVisible();
   await expect(page.locator('#generate')).toBeHidden();
-  await uploadFile(page, bytes);
+  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
+  await expect(page.locator('#uploadAdded')).toContainText('Photo added');
+  await expect(page.locator('#generate')).toHaveText('Choose artwork →');
+  await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page).toHaveURL(/create=artwork/);
   await expect(page.locator('#create-title')).toHaveText('Choose your artwork.');
@@ -421,7 +425,7 @@ for (const directUploads of [true, false]) {
     await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
     await expect(page.locator('#choosePhoto')).toBeVisible();
     await expect(page.locator('#generate')).toBeHidden();
-    await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
+    await uploadFile(page, bytes);
     await expect(page.locator('#upload')).not.toHaveClass(/open/);
     await expect(page.locator('#app')).toContainText('Your photo is saved privately. No AI artwork has been generated.');
     await expect(page.locator('[data-preview-design]')).toHaveCount(0);
