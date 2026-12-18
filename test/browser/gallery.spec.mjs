@@ -78,6 +78,7 @@ async function fixture(page, options = {}) {
     let result = { saved: true };
     if (url.pathname === '/api/gallery') {
       controls.galleryStarted++;
+      if (controls.galleryStarted <= (options.failGalleryReads || 0)) return route.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } });
       result = structuredClone(gallery);
       await options.initialGate; await controls.galleryGate;
     }
@@ -324,6 +325,17 @@ test('canonical bag loads without an empty flash and ignores legacy browser cart
   expect(cart.items).toHaveLength(1);
   expect(operations).toHaveLength(0);
   expect(events).toContain('cart_restored');
+});
+
+test('bag recovers from a failed initial load on its own without a retry click', async ({ page }) => {
+  const { seed, controls } = await fixture(page, { failGalleryReads: 2 });
+  seed();
+  await page.goto('/');
+  await expect(page.locator('#bag')).toHaveText('Bag (1)', { timeout: 15000 });
+  expect(controls.galleryStarted).toBeGreaterThanOrEqual(3);
+  await page.locator('#bag').click();
+  await expect(page.locator('[data-cart-refresh]')).toHaveCount(0);
+  await expect(page.locator('#cartItems')).not.toContainText('could not be loaded');
 });
 
 test('retained artwork versions and multiple pets survive gallery changes, signed refresh and reload', async ({ page }) => {

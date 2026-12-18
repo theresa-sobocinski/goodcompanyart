@@ -485,6 +485,10 @@
   const pendingOperations = [];
   let cartError;
   let cartLoading = true;
+  // Background bag recovery: no user action needed after a failed or stuck load.
+  let cartRetryTimer;
+  let cartRetryDelay = 1000;
+  let cartRetrying = false;
   let addBusy = false;
   let checkoutIdentity;
   let setQuantity = 2;
@@ -587,6 +591,8 @@
 
   async function api(path, body, method = 'POST', accessToken) {
     const response = await fetch(`/api/gallery${path}`, { method, credentials: 'same-origin',
+      // Reads must not hang forever and block the serialized bag queue.
+      ...(method === 'GET' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(15000) } : {}),
       headers: { 'content-type': body instanceof File ? 'application/octet-stream' : 'application/json',
         ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}) },
       body: body === undefined ? undefined : body instanceof File ? body : JSON.stringify(body) });
@@ -716,6 +722,9 @@
     if (canonicalCart?.id !== cart.id || canonicalCart?.revision !== cart.revision) checkoutIdentity = null;
     canonicalCart = cart;
     cartLoading = false;
+    cartRetrying = false;
+    cartRetryDelay = 1000;
+    clearTimeout(cartRetryTimer); cartRetryTimer = undefined;
     try { localStorage.removeItem(cartKey); sessionStorage.removeItem(cartKey); localStorage.removeItem('goodcompany-stripe-cart'); sessionStorage.removeItem('goodcompany-stripe-cart'); } catch {}
     projectCart();
   }
@@ -741,6 +750,20 @@
       }
     }
     state.cart = hydrateCart(items);
+    renderCart();
+  }
+  function scheduleCartRecovery(immediate = false) {
+    if (!cartLoading) return;
+    cartRetrying = true;
+    if (cartRetryTimer && !immediate) return;
+    clearTimeout(cartRetryTimer);
+    const delay = immediate ? 0 : cartRetryDelay;
+    cartRetryDelay = Math.min(cartRetryDelay * 2, 30000);
+    cartRetryTimer = setTimeout(() => {
+      cartRetryTimer = undefined;
+      if (!cartLoading) return;
+      void refresh(!ready).finally(() => { if (cartLoading) scheduleCartRecovery(); });
+    }, delay);
     renderCart();
   }
   function serializeCart(work) {
@@ -903,7 +926,12 @@
         if (generation === ownershipGeneration) await loadGallery(false, generation);
         if (!remote) cartChannel?.postMessage({ ownership: true });
         return { cart: canonicalCart };
-      } finally { ownershipPending--; renderCart(); }
+      } finally {
+        ownershipPending--;
+        // A failed sign-in/out discards the old bag; reload the current owner's bag on our own.
+        if (cartLoading && generation === ownershipGeneration) scheduleCartRecovery();
+        renderCart();
+      }
     });
   }
   const claim = accessToken => changeOwner(accessToken);
@@ -1536,7 +1564,7 @@
     const purchaseShipping = document.querySelector('[data-purchase-shipping]');
     if (purchaseShipping) purchaseShipping.textContent = freeShippingCopy();
     if (cartLoading) {
-      $('#bag').textContent = 'Bag (loading…)';
+      $('#bag').textContent = cartRetrying ? 'Bag' : 'Bag (loading…)';
       $('#cartTitle').textContent = 'Your bag';
       $('#cartItems').innerHTML = '<p class="cart-loading" role="status">Loading your bag…</p>';
       $('#cartBottom').innerHTML = '';
@@ -1677,10 +1705,8 @@
         }
       }
     } catch (error) {
-      if (initial) {
-        toast(error.message);
-        $('#cartItems').innerHTML = '<p role="alert">Your bag could not be loaded.</p><button class="outline" data-cart-refresh>Retry loading bag</button>';
-      }
+      // Keep retrying quietly in the background; the shopper never has to act.
+      if (cartLoading) scheduleCartRecovery();
     }
   }
   function restoreMutation() {
@@ -2358,5 +2384,10 @@
     const pending = snapshot.photos.some(photo => ['validating','processing'].includes(photo.validation_status) || (generationAvailable() && photo.validation_status === 'queued')) || snapshot.artworks.some(artwork => ['queued','running'].includes(artwork.generation_status));
     if (ready && document.visibilityState === 'visible' && (pending || Date.now() - lastRefreshed > 120_000)) void refresh();
   }, 5000);
-  document.addEventListener('visibilitychange', () => { if (ready && document.visibilityState === 'visible') { void refresh(); syncCart(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (cartLoading) return scheduleCartRecovery(true);
+    if (ready) { void refresh(); syncCart(); }
+  });
+  window.addEventListener('online', () => { if (cartLoading) scheduleCartRecovery(true); });
 })();
