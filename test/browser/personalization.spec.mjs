@@ -37,6 +37,13 @@ async function fixture(page, { populated = true, directUploads = true, trio = fa
   if (trio) for (const i of [1,2]) templates.push({ ...templates[1], designId: 'character-' + i, name: 'Approved character ' + i });
   const gallery = { templates, personalization: { initialPreviews: 3, additionalPreviews: 6, regenerations: 2, maxPhotoBytes: 20 * 1024 * 1024, directUploads }, pets: [], photos: [], artworks: [], activePetId: null, persistentCart: cart };
   const calls = { uploads: [], puts: [], completes: [], photos: [], generates: [], regenerates: [], mutations: [], events: [], reads: 0 };
+  // Storefront analytics go through window.goodcompanyAnalytics, which the Next.js app installs.
+  // The legacy test server does not load it, so record events through a stub instead.
+  await page.exposeFunction('__recordAnalyticsEvent', event => { calls.events.push(event); });
+  await page.addInitScript(() => {
+    window.goodcompanyAnalytics = { track: async event => { await window.__recordAnalyticsEvent(event); },
+      identify() {}, reset() {}, sensitive() {}, flag() { return undefined; } };
+  });
   const controls = { completionFailures: 0, uploadStatus: 200, regenerateFailures: 0 };
   const addPhoto = (id = photoId) => {
     if (!gallery.pets.length) gallery.pets.push({ id: petId, name: 'Miso' });
@@ -77,7 +84,10 @@ async function fixture(page, { populated = true, directUploads = true, trio = fa
     } else if (path === '/regenerate') {
       calls.regenerates.push(body);
       if (controls.regenerateFailures-- > 0) return route.fulfill({ status: 503, json: { error: 'Generation temporarily unavailable' } });
-      gallery.artworks.push(artwork(regenId, { regeneration_index: 1, generation_status: 'queued' }));
+      // A regeneration keeps its source artwork's prompt version.
+      const source = gallery.artworks.find(item => item.id === body.artworkId);
+      gallery.artworks.push(artwork(regenId, { regeneration_index: 1, generation_status: 'queued',
+        ...(source?.prompt_version ? { prompt_version: source.prompt_version } : {}) }));
       result = { artwork: gallery.artworks.at(-1) };
     } else if (path === '/favorite') gallery.artworks.find(item => item.id === body.artworkId).favorite = body.favorite;
     else if (path === '/active-pet') gallery.activePetId = body.petId;
@@ -109,6 +119,11 @@ async function fixture(page, { populated = true, directUploads = true, trio = fa
   });
   return { gallery, calls, controls, bytes, image, artwork, addPhoto };
 }
+
+// Escape text for use inside a RegExp.
+const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The storefront lists 8 designs: oil-1/3/4/5 and character-2..5 are deliberately hidden.
+const STOREFRONT_DESIGNS = 8;
 
 async function visit(page) {
   await page.goto('/');
@@ -281,14 +296,17 @@ test('homepage features Bath instead of Belly while preserving Belly in the cata
   await visit(page);
   const homepage = page.locator('#home-artwork');
   await expect(homepage.locator('.gc-home-artwork-card')).toHaveCount(6);
-  await expect(homepage.locator('[data-product="lifestyle-0"]')).toBeVisible();
-  await expect(homepage.locator('[data-product="lifestyle-0"] img')).toHaveAttribute('src', '/artwork/bath-example-v1.png');
+  // Each homepage card is a link plus a separate Personalize button that share data-product.
+  await expect(homepage.locator('.gc-home-artwork-link[data-product="lifestyle-0"]')).toBeVisible();
+  await expect(homepage.locator('.gc-home-personalize[data-product="lifestyle-0"]')).toHaveText('Personalize');
+  await expect(homepage.locator('.gc-home-artwork-link[data-product="lifestyle-0"] img')).toHaveAttribute('src', /bath-example-v1/);
   await expect(homepage.locator('[data-product="character-0"]')).toHaveCount(0);
   await page.locator('header [data-shop]').first().click();
   await expect(page.locator('.gc-design-card > [data-product="character-0"]').first()).toContainText('The Belly');
   await page.locator('.gc-design-card > [data-product="character-0"]').first().click();
   await expect(page.locator('.detail-info h1')).toHaveText('The Belly');
-  await expect(page.locator('.gc-product-print img')).toHaveAttribute('src', '/artwork/belly-example-v1.png');
+  // The main scene and the room-view thumbnail both show the print; check the main one.
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveAttribute('src', '/artwork/belly-example-v1.png');
 });
 
 test('removed oil and character designs stay out of the storefront after template hydration', async ({ page }) => {
@@ -310,17 +328,17 @@ test('removed oil and character designs stay out of the storefront after templat
   expect(calls.generates).toHaveLength(0);
 });
 
-test('product cards keep preview actions visible before a pet upload', async ({ page }) => {
+test('product cards open the product page, where the pet upload starts, before a pet upload', async ({ page }) => {
   const { calls } = await fixture(page, { populated: false });
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
   const card = page.locator('.gc-design-card').filter({ has: page.locator(':scope > button[data-product="oil-0"]') });
-  const preview = card.locator(':scope > .outline');
-  await expect(preview).toHaveText('Preview with your pet');
-  await expect(preview).toBeVisible();
-  await expect(card.locator('.gc-design-action')).toHaveCount(0);
-  await expect(card.locator(':scope > .outline')).toHaveCount(1);
-  await preview.click();
+  // A shop card is one button: no separate preview or design action.
+  await expect(card.locator('button')).toHaveCount(1);
+  await expect(card.locator('.gc-design-action, .outline, [data-preview-design]')).toHaveCount(0);
+  await card.locator(':scope > button[data-product="oil-0"]').click();
+  await expect(page.locator('.detail-info')).toBeVisible();
+  await page.locator('.detail-info [data-upload]').first().click();
   await expect(page.locator('#upload')).toHaveClass(/open/);
   await expect(page.locator('#uploadTitle')).toHaveText('Upload your pet');
   expect(calls.generates).toHaveLength(0);
@@ -355,7 +373,8 @@ test('explicit sandbox enables the real add-to-bag controls for a source photo a
   await expect(page.locator('.detail-info')).not.toContainText('Personalization unavailable for this design');
   await expect(page.locator('.detail-info')).not.toContainText('The preview is a visualization');
   await expect(page.locator('.detail-info')).not.toContainText('Sandbox photo preview only');
-  await expect(page.locator('.product-details')).toBeHidden();
+  // Product details (materials, dimensions, care, shipping) are now shown in sandbox mode too.
+  await expect(page.locator('.detail-info .product-details')).toBeVisible();
   await expect(page.locator('#add')).toBeEnabled();
   await page.locator('#add').click(); await page.evaluate(() => window.goodcompanyGallery.flushCart());
   await expect(page.locator('#cartItems img')).toHaveAttribute('src', image);
@@ -371,16 +390,18 @@ test('approved templates gate on-demand CTAs without changing sample storefront'
   const { calls } = await fixture(page);
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
-  await expect(page.locator('.product')).toHaveCount(15);
-  await expect(page.locator('[data-preview-design="character-0"]')).toHaveText('Preview with your pet');
+  await expect(page.locator('.product')).toHaveCount(STOREFRONT_DESIGNS);
+  // Shop cards carry no generation buttons; preview actions live on the gallery's design examples.
+  await expect(page.locator('.product [data-preview-design]')).toHaveCount(0);
+  await expect(page.locator('[data-product="oil-1"]')).toHaveCount(0);
+  expect(calls.generates).toHaveLength(0);
+  await page.getByRole('button', { name: 'My Gallery', exact: true }).click();
+  const example = page.locator('[data-sample-design="character-0"] [data-preview-design="character-0"]');
+  await expect(example).toHaveText('Preview with your pet');
   await expect(page.locator('[data-preview-design="oil-1"]')).toHaveCount(0);
-  await page.locator('[data-preview-design="character-0"]').click();
+  await example.click();
   await expect.poll(() => calls.generates.length).toBe(1);
   expect(calls.generates[0]).toEqual({ photoId, designId: 'character-0' });
-  await page.locator('[data-product="oil-1"]').first().click();
-  await expect(page.locator('.detail-info')).not.toContainText('Personalization unavailable for this design');
-  await expect(page.locator('[data-preview-design="oil-1"]')).toHaveCount(0);
-  expect(calls.generates).toHaveLength(1);
 });
 
 test('empty templates permits photo storage without generating artwork or hiding samples', async ({ page }) => {
@@ -405,9 +426,9 @@ test('empty templates permits photo storage without generating artwork or hiding
   await expect(page.locator('.gallery-pet-photo').first()).toBeVisible();
   await expect(page.getByText('Validating photo', { exact: true })).toHaveCount(0);
   await page.locator('nav [data-shop]').first().click();
-  await expect(page.locator('.product')).toHaveCount(15);
+  await expect(page.locator('.product')).toHaveCount(STOREFRONT_DESIGNS);
   await page.locator('.footer [data-gallery]').click();
-  await expect(page.locator('[data-sample-design]')).toHaveCount(15);
+  await expect(page.locator('[data-sample-design]')).toHaveCount(STOREFRONT_DESIGNS);
   await expect(page.getByText('Personalization is currently unavailable. Explore the design examples below.')).toBeVisible();
   await expect(page.locator('[data-preview-design]')).toHaveCount(0);
   expect(calls.generates).toHaveLength(0); expect(calls.uploads).toHaveLength(1);
@@ -437,7 +458,7 @@ test('new approved design hydrates with a new style, configured sample, and exac
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
   const legacy = await page.locator('.product').evaluateAll(elements => elements.map(element => ({
-    name: element.querySelector('.captionline span').textContent,
+    name: element.querySelector('.captionline strong').textContent,
     sample: element.querySelector('img').getAttribute('src'),
   })));
   const designId = 'mosaic-moon';
@@ -447,22 +468,20 @@ test('new approved design hydrates with a new style, configured sample, and exac
     themes: [{ id: 'celestial', name: 'Celestial' }], description, sampleUrl, featured: false });
   await page.evaluate(() => window.goodcompanyGallery.refresh());
   await page.evaluate(() => window.goodcompanyGallery.refresh());
-  await expect(page.locator('.product')).toHaveCount(19);
-  expect(await page.locator('.product').evaluateAll(elements => elements.slice(0, 18).map(element => ({
-    name: element.querySelector('.captionline span').textContent,
+  await expect(page.locator('.product')).toHaveCount(STOREFRONT_DESIGNS + 1);
+  expect(await page.locator('.product').evaluateAll(elements => elements.slice(0, 8).map(element => ({
+    name: element.querySelector('.captionline strong').textContent,
     sample: element.querySelector('img').getAttribute('src'),
   })))).toEqual(legacy);
   const product = page.locator(`[data-product="${designId}"]`).first();
   await expect(product).toContainText('Moonlit Mosaic');
-  await expect(product).toContainText('Mosaic · Framed art');
+  await expect(product.locator('.gc-design-price')).toBeVisible();
   await expect(product.locator('img')).toHaveAttribute('src', sampleUrl);
   await product.click();
   await expect(page.locator('.detail-info h1')).toHaveText('Moonlit Mosaic');
   await expect(page.locator('.detail-info > p').first()).toHaveText(description);
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('src', sampleUrl);
-  await page.locator('[data-size="18 × 24"]').click();
-  await page.locator('[data-frame="metal-black"]').click();
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('src', sampleUrl);
+  // With a saved photo the product page waits for a frame choice; opening it alone never generates.
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Choose your frame');
   expect(calls.generates).toHaveLength(0); expect(calls.regenerates).toHaveLength(0);
   await page.getByRole('button', { name: 'My Gallery', exact: true }).click();
   await page.locator('#galleryStyle').selectOption('mosaic');
@@ -483,11 +502,11 @@ test('new approved design hydrates with a new style, configured sample, and exac
   await expect(example.locator('img')).toHaveAttribute('src', sampleUrl);
   await example.getByRole('button', { name: 'Choose frame & size' }).click();
   await expect(page.locator('#artworkVersion')).toHaveValue(generated.id);
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('src', generated.previewUrl);
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveAttribute('src', generated.previewUrl);
   await page.locator('[data-size="9 × 12"]').click();
   await page.locator('[data-frame="white"]').click();
   await expect(page.locator('#artworkVersion')).toHaveValue(generated.id);
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('src', generated.previewUrl);
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveAttribute('src', generated.previewUrl);
   expect(calls.generates).toHaveLength(1); expect(calls.regenerates).toHaveLength(0);
   await page.locator('#add').click();
   await page.evaluate(() => window.goodcompanyGallery.flushCart());
@@ -501,20 +520,21 @@ test('new approved design without sample never substitutes a legacy sample or an
     themes: [], description: 'Waiting for its own sample.', sampleUrl: null, featured: false });
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
-  await expect(page.locator('.product')).toHaveCount(19);
+  await expect(page.locator('.product')).toHaveCount(STOREFRONT_DESIGNS + 1);
   const product = page.locator('[data-product="oil-new"]').first();
   await expect(product.locator('img')).toHaveCount(0);
   await expect(product).toContainText('Sample unavailable');
   await product.click();
-  await expect(page.locator('.detail-grid > .stage img')).toHaveCount(0);
-  await expect(page.locator('.detail-grid > .stage')).toContainText('Sample unavailable');
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveCount(0);
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Awaiting your artwork');
   await page.locator('[data-frame="black"]').click();
   await page.locator('[data-size="18 × 24"]').click();
-  await expect(page.locator('.detail-grid > .stage img')).toHaveCount(0);
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveCount(0);
   await page.getByRole('button', { name: 'My Gallery', exact: true }).click();
   await expect(page.locator('[data-sample-design="oil-new"] img')).toHaveCount(0);
   await expect(page.locator('[data-sample-design="oil-new"]')).toContainText('Sample unavailable');
-  expect(calls.generates).toHaveLength(0);
+  // Choosing a frame on the product page starts a preview of this design only, from the saved photo.
+  expect(calls.generates).toEqual([{ photoId, designId: 'oil-new' }]);
 });
 
 test('configured malicious metadata renders literally in shop, gallery, detail and bag without HTML injection', async ({ page }) => {
@@ -528,15 +548,17 @@ test('configured malicious metadata renders literally in shop, gallery, detail a
     themes: [{ id: 'safe-theme', name: themeName }], description, sampleUrl: `${image}#safe`, featured: false });
   await visit(page);
   await page.locator('nav [data-shop]').first().click();
-  await expect(page.locator(`[data-product="${designId}"] .captionline span`).first()).toHaveText(name);
-  await page.locator('.tabs button').filter({ hasText: styleName }).click();
+  await expect(page.locator(`[data-product="${designId}"] .captionline strong`).first()).toHaveText(name);
+  // Each style group on the shop page links to its collection.
+  await page.locator('.grouphead').filter({ has: page.getByRole('heading', { name: styleName, exact: true }) }).locator('[data-shop]').click();
   await expect(page.locator('.shop-title')).toHaveText(styleName);
   await page.locator(`[data-product="${designId}"]`).first().click();
   await expect(page.locator('.detail-info h1')).toHaveText(name);
-  await expect(page.locator('.detail-info > .small').first()).toHaveText(`${styleName} COLLECTION`);
+  // The eyebrow now reads "The <style> collection" and is shown in capitals.
+  await expect(page.locator('.detail-info > .small').first()).toHaveText(new RegExp(`^the ${literal(styleName)} collection$`, 'i'));
   await expect(page.locator('.detail-info > p').first()).toHaveText(description);
-  await expect(page.locator('.detail-grid > .stage img')).toHaveAttribute('alt', `${name} framed artwork`);
-  await page.locator('[data-frame="black"]').click();
+  // Re-render with a size change (a frame choice would start a generation) and check escaping holds.
+  await page.locator('[data-size="18 × 24"]').click();
   await expect(page.locator('.detail-info h1')).toHaveText(name);
   await page.getByRole('button', { name: 'My Gallery', exact: true }).click();
   await page.locator('#galleryStyle').selectOption('ink-wash');
@@ -546,6 +568,8 @@ test('configured malicious metadata renders literally in shop, gallery, detail a
   await expect(example).toContainText(styleName);
   await expect(example).toContainText(themeName);
   await expect(example).toContainText(description);
+  // Attribute values must stay literal too, not only text.
+  await expect(example.locator('img').first()).toHaveAttribute('alt', new RegExp(literal(name)));
   gallery.artworks.push(artwork('safe-artwork', { design_id: designId }));
   await page.evaluate(() => window.goodcompanyGallery.refresh());
   await example.getByRole('button', { name: 'Choose frame & size' }).click();
@@ -651,6 +675,8 @@ for (const legacy of ['false', 'missing']) {
 test('ready original stays selected through queued regeneration, completion and reload; chosen version adds exactly', async ({ page }) => {
   const { gallery, calls, controls } = await fixture(page);
   controls.regenerateFailures = 1;
+  // oil-0 is now The Martini; only artwork made with its prompt version is shown for it.
+  gallery.artworks[0].prompt_version = 'lifestyle-martini-v1';
   await visit(page); await detail(page);
   await expect(page.locator('#artworkVersion')).toHaveValue(originalId);
   await page.locator('[data-regenerate]').click();
@@ -669,7 +695,7 @@ test('ready original stays selected through queued regeneration, completion and 
   await page.reload(); await page.waitForFunction(() => Boolean(window.goodcompanyGallery)); await page.evaluate(() => window.goodcompanyGallery.ready);
   await expect(page.locator('#artworkVersion')).toHaveValue(originalId);
   await page.locator('#artworkVersion').selectOption(regenId);
-  await expect(page.locator('.detail-grid>.stage img')).toHaveAttribute('src', gallery.artworks[1].previewUrl);
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveAttribute('src', gallery.artworks[1].previewUrl);
   await page.reload(); await page.waitForFunction(() => Boolean(window.goodcompanyGallery)); await page.evaluate(() => window.goodcompanyGallery.ready);
   await expect(page.locator('#artworkVersion')).toHaveValue(regenId);
   await page.locator('#add').click();
@@ -683,9 +709,11 @@ test('gallery history includes old photos and failed versions, filters and favor
   const oldPhoto = '77777777-7777-4777-8777-777777777777';
   addPhoto(oldPhoto);
   gallery.artworks.push(artwork(regenId, { pet_photo_id: oldPhoto, regeneration_index: 1 }), artwork('failed-version', { generation_status: 'failed', regeneration_index: 2, error_message: 'Preview failed', attempts: 2 }));
+  // oil-0 is now The Martini; only artwork made with its prompt version is shown for it.
+  for (const item of gallery.artworks) item.prompt_version = 'lifestyle-martini-v1';
   await visit(page); await page.getByRole('button', { name: 'My Gallery', exact: true }).click();
   await expect(page.locator('[data-artwork-id]')).toHaveCount(3);
-  await expect(page.locator('[data-sample-design]')).toHaveCount(15);
+  await expect(page.locator('[data-sample-design]')).toHaveCount(STOREFRONT_DESIGNS);
   await expect(page.locator('[data-artwork-id="failed-version"]')).toContainText('Preview failed');
   await expect(page.locator('.gallery-pet-photo').first()).toBeVisible();
   await page.locator('#galleryTheme').selectOption('playful');
@@ -693,7 +721,7 @@ test('gallery history includes old photos and failed versions, filters and favor
   await expect(page.locator('[data-artwork-id]')).toHaveCount(0);
   await page.locator('#galleryTheme').selectOption('');
   await page.locator('#galleryStyle').selectOption('oil');
-  await expect(page.locator('[data-sample-design]')).toHaveCount(6);
+  await expect(page.locator('[data-sample-design]')).toHaveCount(2);
   await page.locator(`[data-favorite="${originalId}"]`).click();
   await expect(page.locator(`[data-favorite="${originalId}"]`)).toHaveAttribute('aria-pressed', 'true');
   await page.locator('[data-gallery-filter="favorites"]').click();
@@ -713,7 +741,7 @@ test('gallery history includes old photos and failed versions, filters and favor
   await page.locator('[data-close="cart"]').click();
   await page.locator(`[data-select-artwork="${originalId}"]`).click();
   await expect(page.locator('#artworkVersion')).toHaveValue(originalId);
-  await expect(page.locator('.detail-grid>.stage img')).toHaveAttribute('src', gallery.artworks[0].previewUrl);
+  await expect(page.locator('.gc-product-scene > .gc-product-print img')).toHaveAttribute('src', gallery.artworks[0].previewUrl);
 });
 
 test('product format selector shows only curated verified formats and updates the product without generating', async ({ page }) => {
@@ -723,7 +751,9 @@ test('product format selector shows only curated verified formats and updates th
   await page.locator('#app .grouphead [data-shop="Character"]').click();
   await page.locator('[data-product="character-1"]').first().click();
   await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');
-  await expect(page.locator('.gc-format-options button')).toHaveCount(3);
+  // The Character trio needs character-2, which is hidden from the storefront, so only single and duo show.
+  await expect(page.locator('.gc-format-options button')).toHaveCount(2);
+  await expect(page.locator('[data-pdp-format="character-trio"]')).toHaveCount(0);
   await expect(page.locator('[data-product-scene]')).toHaveAttribute('data-product-scene','artwork');
   await page.locator('[data-product-view="room"]').click();
   await expect(page.locator('[data-product-scene]')).toHaveAttribute('data-product-scene','room');
@@ -731,13 +761,11 @@ test('product format selector shows only curated verified formats and updates th
   await expect(page.locator('.detail-info h1')).toHaveText('The Boop');
   await expect(page.locator('.detail-info .price')).toContainText('$159');
   await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(2);
-  await expect(page.locator('.gc-inline-set-info .gc-product-config select')).toHaveCount(0);
-  await expect(page.locator('.gc-inline-set-info .gc-product-config [data-size]')).toBeVisible();
-  await expect(page.locator('.gc-inline-set-info .gc-product-config [data-frame]').first()).toBeVisible();
+  // Size and frame are chosen with buttons in the set panel, never dropdowns.
+  await expect(page.locator('.gc-inline-set-info select')).toHaveCount(0);
+  await expect(page.locator('.gc-inline-set-info [data-size]')).toBeVisible();
+  await expect(page.locator('.gc-inline-set-info [data-frame]').first()).toBeVisible();
   await expect(page.locator('.gc-format-includes')).toContainText('The Belly');
-  await page.locator('[data-pdp-format="character-trio"]').click();
-  await expect(page.locator('.detail-info .price')).toContainText('$219');
-  await expect(page.locator('.gc-multi-print > .stage')).toHaveCount(3);
   await page.locator('[data-pdp-format="single"]').click();
   await expect(page.locator('.detail-info h1')).toHaveText('The Boop');
   await expect(page.locator('[data-pdp-format="single"]')).toHaveAttribute('aria-pressed','true');

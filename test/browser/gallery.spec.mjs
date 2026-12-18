@@ -47,6 +47,13 @@ async function fixture(page, options = {}) {
   const gallery = { pets: [], photos: [], artworks: [], activePetId: null, cart: [], persistentCart: cart };
   const generations = [];
   const operations = [], events = [], claims = [], claimBodies = [], logouts = [];
+  // Storefront analytics go through window.goodcompanyAnalytics, which the Next.js app installs.
+  // The legacy test server does not load it, so record events through a stub instead.
+  await page.context().exposeFunction('__recordAnalyticsEvent', event => { events.push(event); });
+  await page.context().addInitScript(() => {
+    window.goodcompanyAnalytics = { track: async event => { await window.__recordAnalyticsEvent(event); },
+      identify() {}, reset() {}, sensitive() {}, flag() { return undefined; } };
+  });
   const controls = { failNext: false, conflictNext: false, dropNext: false, drops: 0, delayMutation: null, signedRevision: 0,
     getGate: null, getStarted: 0, galleryGate: null, galleryStarted: 0, claimCartId: null };
   const receipts = new Map();
@@ -94,7 +101,9 @@ async function fixture(page, options = {}) {
         if (!gallery.artworks.some(artwork => artwork.design_id === design && artwork.pet_photo_id === body.photoId)) {
           gallery.artworks.push({ id: index ? `33333333-3333-4333-8333-33333333333${index}` : artworkId,
             pet_id: gallery.photos.find(photo => photo.id === body.photoId).pet_id,
-            pet_photo_id: body.photoId, design_id: design, generation_status: 'queued', previewUrl: thumbnail, retry_safe: true, attempts: 0 });
+            pet_photo_id: body.photoId, design_id: design, generation_status: 'queued', previewUrl: thumbnail, retry_safe: true, attempts: 0,
+            // oil-0 is now The Martini; real generations carry its prompt version.
+            ...(design === 'oil-0' ? { prompt_version: 'lifestyle-martini-v1' } : {}) });
         }
       }
       result = { artworks: gallery.artworks };
@@ -223,7 +232,7 @@ test('gallery upload saves photo without generation, supports explicit preview a
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
 
-test('product upload preserves size and frame; bag and photo persist without regenerating', async ({ page }, testInfo) => {
+test('product upload preserves size, a frame choice starts the preview, and bag and photo persist without regenerating', async ({ page }, testInfo) => {
   const { gallery, generations, bytes } = await fixture(page);
   await page.goto('/');
   await page.locator('nav [data-shop]').first().click();
@@ -234,9 +243,14 @@ test('product upload preserves size and frame; bag and photo persist without reg
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page.locator('[data-size="18 × 24"]')).toHaveClass(/selected/);
+  // After an upload the customer picks a frame to start the free preview; nothing generates before that.
+  await expect(page.locator('[data-frame][aria-pressed="true"]')).toHaveCount(0);
+  expect(generations).toHaveLength(0);
+  await page.locator('[data-frame="black"]').click();
   await expect(page.locator('[data-frame="black"]')).toHaveAttribute('aria-pressed', 'true');
-  expect(generations).toHaveLength(1);
+  await expect.poll(() => generations.length).toBe(1);
   expect(generations[0].designId).toBe('oil-0');
+  await expect(page.locator('[data-size="18 × 24"]')).toHaveClass(/selected/);
   gallery.artworks[0].generation_status = 'ready';
   await page.evaluate(() => window.goodcompanyGallery.refresh());
   await page.locator('#add').click();
@@ -289,7 +303,8 @@ test('HEIC photo displays locally and is sent once in its original format', asyn
 test('collection drag-and-drop and failed preview retry retain the uploaded photo', async ({ page }) => {
   const { gallery, bytes, generations } = await fixture(page);
   await page.goto('/');
-  await page.locator('.collection-card[data-shop="Oil"]').click();
+  // The Oil collection was replaced by Lifestyle, which holds oil-0 (The Martini).
+  await page.locator('footer [data-shop="Lifestyle"]').click();
   await page.locator('[data-product="oil-0"]').first().click();
   await page.locator('.detail-info [data-upload]').click();
   const transfer = await page.evaluateHandle(data => {
@@ -299,12 +314,15 @@ test('collection drag-and-drop and failed preview retry retain the uploaded phot
   }, [...bytes]);
   await page.locator('#drop').dispatchEvent('drop', { dataTransfer: transfer });
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
+  // Choosing a frame starts the preview.
+  expect(generations).toHaveLength(0);
+  await page.locator('[data-frame="black"]').click();
   await expect.poll(() => generations.length).toBe(1);
   Object.assign(gallery.artworks[0], { generation_status: 'failed', attempts: 1,
     error_message: "We couldn't create this preview. Try again without losing your uploaded photo." });
   await page.evaluate(() => window.goodcompanyGallery.refresh());
   await page.locator('[data-retry-art]').first().click();
-  await expect(page.getByText('Creating artwork - queued').first()).toBeVisible();
+  await expect(page.locator('.gc-product-scene > .gc-product-print')).toContainText('Creating your artwork');
   expect(gallery.photos).toHaveLength(1);
   expect(generations).toHaveLength(1);
 });
@@ -453,12 +471,16 @@ test('discontinued variant can change frame without substituting retained availa
   expect(cart.items[0]).toMatchObject({ ...identity, frame: 'black', available: true, artworkAvailable: true, variantAvailable: true });
   await expect(page.locator('#goCheckout')).toBeEnabled();
   await expect(page.locator('#cartItems .cart-unavailable')).toHaveCount(0);
-  await expect(page.locator('#cartItems img')).toHaveAttribute('src', identity.previewUrl);
+  // Bag reads re-sign the preview URL, so check it is the same retained version, not a new artwork.
+  const { previewUrl, ...savedIdentity } = identity;
+  const retainedImage = new RegExp(`#(retained-v1|retained-${identity.artworkVersionId}-signed-\\d+)$`);
+  await expect(page.locator('#cartItems img')).toHaveAttribute('src', retainedImage);
   await page.reload(); await page.evaluate(() => window.goodcompanyGallery.ready); await page.locator('#bag').click();
   await expect(frame).toHaveValue('black');
   await expect(page.locator('#goCheckout')).toBeEnabled();
-  await expect(page.locator('#cartItems img')).toHaveAttribute('src', identity.previewUrl);
-  expect(cart.items[0]).toMatchObject(identity);
+  await expect(page.locator('#cartItems img')).toHaveAttribute('src', retainedImage);
+  expect(cart.items[0]).toMatchObject(savedIdentity);
+  expect(cart.items[0].previewUrl).toMatch(retainedImage);
   expect(generations).toHaveLength(0);
 });
 
@@ -571,7 +593,8 @@ test('double-click add is guarded and a new photo leaves prior retained cart art
   gallery.pets.push({ id: petId, name: 'Miso' });
   gallery.photos.push({ id: photoTwo, pet_id: petId, thumbnailUrl: thumbnail, validation_status: 'valid' });
   gallery.artworks.push({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', pet_id: petId, pet_photo_id: photoTwo,
-    design_id: 'oil-0', generation_status: 'ready', previewUrl: `${thumbnail}#new-photo` });
+    // oil-0 is now The Martini; only artwork made with its prompt version can be added.
+    design_id: 'oil-0', generation_status: 'ready', previewUrl: `${thumbnail}#new-photo`, prompt_version: 'lifestyle-martini-v1' });
   gallery.activePetId = petId;
   await page.goto('/'); await page.evaluate(() => window.goodcompanyGallery.ready);
   await page.locator('nav [data-shop]').first().click();
