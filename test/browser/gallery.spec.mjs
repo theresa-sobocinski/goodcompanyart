@@ -176,11 +176,13 @@ test('gallery upload saves photo without generation, supports explicit preview a
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'My Gallery', exact: true })).toBeVisible();
   await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
-  await expect(page.getByRole('heading', { name: 'Meet your new muse.' })).toBeVisible();
-  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
-  await expect(page.locator('#drop img')).toBeVisible();
-  await page.locator('#petName').fill('Miso');
-  for (const selector of ['#drop','#petName','#generate','.upload-photo-actions']) {
+  await expect(page.getByRole('heading', { name: 'Upload your pet' })).toBeVisible();
+  await expect(page.locator('#uploadInner')).toContainText('One photo is all you need to personalize any of our designs.');
+  // The modal is one drop zone: no pet name field, save button, camera, replace or remove controls.
+  await expect(page.locator('#petName')).toHaveCount(0);
+  await expect(page.locator('#generate')).toBeHidden();
+  for (const selector of ['#replacePhoto', '#removePhoto', '#takePhoto', '#camera']) await expect(page.locator(selector)).toHaveCount(0);
+  for (const selector of ['#drop', '#choosePhoto', '.upload-tip', '.upload-privacy']) {
     expect(await page.locator(selector).evaluate(element => {
       const rect = element.getBoundingClientRect();
       const parent = document.getElementById('uploadInner').getBoundingClientRect();
@@ -188,7 +190,8 @@ test('gallery upload saves photo without generation, supports explicit preview a
     })).toBeTruthy();
   }
   await page.screenshot({ path: testInfo.outputPath('upload.png'), fullPage: true });
-  await page.locator('#generate').click();
+  // Choosing a photo continues straight away; there is no separate save step.
+  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page.locator('#galleryPet')).toBeVisible();
   expect(generations).toHaveLength(0);
@@ -212,7 +215,6 @@ test('gallery upload saves photo without generation, supports explicit preview a
   await expect(page.locator('[data-favorite]').first()).toHaveAttribute('aria-pressed', 'true');
   await page.locator('.gallery-controls [data-upload]').click();
   await page.locator('#file').setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: bytes });
-  await page.locator('#generate').click();
   await expect(page.locator('#galleryPet')).toHaveValue(petTwo);
   await page.locator('#galleryPet').selectOption(petId);
   await expect(page.locator('[data-favorite]').first()).toBeVisible();
@@ -230,7 +232,6 @@ test('product upload preserves size and frame; bag and photo persist without reg
   await page.locator('[data-frame="black"]').click();
   await page.locator('.detail-info [data-upload]').click();
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
-  await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page.locator('[data-size="18 × 24"]')).toHaveClass(/selected/);
   await expect(page.locator('[data-frame="black"]')).toHaveAttribute('aria-pressed', 'true');
@@ -252,28 +253,35 @@ test('product upload preserves size and frame; bag and photo persist without reg
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
 
-test('upload validation, replacement and removal work without an account', async ({ page }) => {
-  const { bytes } = await fixture(page);
+test('upload validation rejects bad photos, keeps the chooser, and accepts a valid one without an account', async ({ page }) => {
+  const { gallery, bytes } = await fixture(page);
   await page.goto('/'); await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(20 * 1024 * 1024 + 1) });
   await expect(page.locator('#uploadError')).toHaveText('Choose a photo under 20 MB.');
-  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
-  await expect(page.locator('#generate')).toBeEnabled();
-  await page.locator('#removePhoto').click();
-  await expect(page.locator('#generate')).toBeDisabled();
+  await expect(page.locator('#choosePhoto')).toBeVisible();
   await expect(page.locator('#drop img')).toHaveCount(0);
-  await expect(page.locator('#camera')).toHaveAttribute('capture', 'environment');
-  await expect(page.locator('#petName')).not.toHaveAttribute('required', '');
+  await page.locator('#file').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a photo') });
+  await expect(page.locator('#uploadError')).toHaveText('Unsupported format. Choose a JPG, PNG, WebP, HEIC or HEIF photo.');
+  await expect(page.locator('#choosePhoto')).toBeVisible();
+  expect(gallery.photos).toHaveLength(0);
+  // Pet name is no longer collected, and a valid photo is saved without it.
+  await expect(page.locator('#petName')).toHaveCount(0);
+  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
+  await expect(page.locator('#upload')).not.toHaveClass(/open/);
+  expect(gallery.photos).toHaveLength(1);
 });
 
 test('HEIC photo displays locally and is sent once in its original format', async ({ page }) => {
   const { gallery } = await fixture(page);
+  // Hold the upload so the local preview can be checked before the modal closes.
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/gallery/photos**', async route => { await gate; await route.fallback(); });
   await page.goto('/'); await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
   await page.locator('#file').setInputFiles('test/fixtures/valid.heic');
-  await expect(page.locator('#uploadStatus')).toHaveText('Photo selected', { timeout: 20000 });
-  await expect(page.locator('#drop img')).toBeVisible();
+  await expect(page.locator('#drop img')).toBeVisible({ timeout: 20000 });
   await expect.poll(() => page.locator('#drop img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
-  await page.locator('#generate').click();
+  expect(gallery.photos).toHaveLength(0);
+  release();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   expect(gallery.photos).toHaveLength(1);
 });
@@ -290,8 +298,6 @@ test('collection drag-and-drop and failed preview retry retain the uploaded phot
     return transfer;
   }, [...bytes]);
   await page.locator('#drop').dispatchEvent('drop', { dataTransfer: transfer });
-  await expect(page.locator('#generate')).toBeEnabled();
-  await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect.poll(() => generations.length).toBe(1);
   Object.assign(gallery.artworks[0], { generation_status: 'failed', attempts: 1,

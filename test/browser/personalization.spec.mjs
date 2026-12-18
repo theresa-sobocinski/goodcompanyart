@@ -119,10 +119,9 @@ async function detail(page) {
   await page.locator('nav [data-shop]').first().click();
   await page.locator('[data-product="oil-0"]').first().click();
 }
+// Choosing a photo continues straight away: the modal has no pet name field or save button.
 async function uploadFile(page, bytes) {
   await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
-  if (await page.locator('#petName').isVisible()) await page.locator('#petName').fill('Miso');
-  await page.locator('#generate').click();
 }
 
 test('upload your pet saves photo first, then selecting artwork and frame loads only its preview', async ({ page }) => {
@@ -133,8 +132,9 @@ test('upload your pet saves photo first, then selecting artwork and frame loads 
   await expect(page.locator('#upload')).toHaveClass(/open/);
   await expect(page.locator('.hero')).toBeVisible();
   await expect(page.locator('#uploadTitle')).toHaveText('Upload your pet');
-  await expect(page.locator('#generate')).toHaveText('Continue to artwork & frame →');
-  await expect(page.locator('#generate')).toBeDisabled();
+  await expect(page.locator('#uploadInner')).toContainText('One photo is all you need to personalize any of our designs.');
+  await expect(page.locator('#choosePhoto')).toBeVisible();
+  await expect(page.locator('#generate')).toBeHidden();
   await uploadFile(page, bytes);
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page).toHaveURL(/create=artwork/);
@@ -389,8 +389,10 @@ test('empty templates permits photo storage without generating artwork or hiding
   await visit(page);
   await expect(page.locator('.footer [data-gallery]')).toBeEnabled();
   await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
-  await expect(page.locator('#generate')).toHaveText('Save photo');
-  await expect(page.locator('#uploadInner')).toContainText('Artwork generation is not available yet.');
+  // The same single drop zone is shown whether or not artwork generation is available.
+  await expect(page.locator('#uploadTitle')).toHaveText('Upload your pet');
+  await expect(page.locator('#choosePhoto')).toBeVisible();
+  await expect(page.locator('#generate')).toBeHidden();
   await uploadFile(page, bytes);
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   await expect(page.locator('.gallery-pet-photo').first()).toBeVisible();
@@ -417,10 +419,9 @@ for (const directUploads of [true, false]) {
     gallery.personalization.generationReady = false;
     await visit(page);
     await page.locator('.footer [data-gallery]').click(); await page.locator('#app [data-upload]').first().click();
-    await expect(page.locator('#generate')).toHaveText('Save photo');
+    await expect(page.locator('#choosePhoto')).toBeVisible();
+    await expect(page.locator('#generate')).toBeHidden();
     await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
-    await expect(page.locator('#drop img')).toBeVisible();
-    await page.locator('#generate').click();
     await expect(page.locator('#upload')).not.toHaveClass(/open/);
     await expect(page.locator('#app')).toContainText('Your photo is saved privately. No AI artwork has been generated.');
     await expect(page.locator('[data-preview-design]')).toHaveCount(0);
@@ -567,13 +568,17 @@ test('direct upload completion retry retains receipt and sends exactly one selec
   await uploadFile(page, bytes);
   await expect(page.locator('#uploadError')).toHaveText('Completion temporarily unavailable');
   await expect(page.locator('#upload')).toHaveClass(/open/);
+  // A failed upload offers a retry of the same photo, or choosing a different one.
+  await expect(page.locator('#generate')).toBeVisible();
+  await expect(page.locator('#generate')).toHaveText('Try again');
+  await expect(page.locator('#changePhoto')).toBeVisible();
   expect(calls.generates).toHaveLength(0);
   await page.locator('#generate').click();
   await expect(page.locator('#upload')).not.toHaveClass(/open/);
   expect(calls.generates).toHaveLength(0);
   await page.locator('[data-frame="black"]').click();
   await expect.poll(() => calls.generates.length).toBe(1);
-  expect(calls.uploads).toEqual([{ size: bytes.length, mimeType: 'image/jpeg', petName: 'Miso' }]);
+  expect(calls.uploads).toEqual([{ size: bytes.length, mimeType: 'image/jpeg', petName: '' }]);
   expect(calls.puts).toHaveLength(1);
   expect(calls.puts[0]).toMatchObject({ method: 'PUT', headers: { 'content-type': 'image/jpeg', 'x-upsert': 'false' } });
   expect(calls.puts[0].bytes.equals(bytes)).toBeTruthy();
@@ -588,19 +593,33 @@ test('direct upload completion retry retains receipt and sends exactly one selec
 });
 
 test('closing homepage upload does not navigate or generate, and reopening starts clean', async ({ page }) => {
-  const { calls, bytes } = await fixture(page, { populated: false, artworkSets: false });
+  const { calls, controls, bytes } = await fixture(page, { populated: false, artworkSets: false });
   await visit(page);
   const start = page.locator('.hero [data-start-shopping]');
   await start.click();
-  await page.locator('#file').setInputFiles({ name: 'pet.jpg', mimeType: 'image/jpeg', buffer: bytes });
   await page.locator('[data-close="upload"]').click();
   await expect(page.locator('.hero')).toBeVisible();
   await expect(start).toBeFocused();
   expect(calls.uploads).toHaveLength(0);
   expect(calls.generates).toHaveLength(0);
   await start.click();
-  await expect(page.locator('#generate')).toBeDisabled();
+  await expect(page.locator('#choosePhoto')).toBeVisible();
+  await expect(page.locator('#generate')).toBeHidden();
   await expect(page.locator('#drop img')).toHaveCount(0);
+  // A failed upload leaves a preview, an error and a retry; closing and reopening clears all of it.
+  controls.uploadStatus = 404;
+  await uploadFile(page, bytes);
+  await expect(page.locator('#uploadError')).toHaveText('Direct upload unavailable');
+  await expect(page.locator('#drop img')).toBeVisible();
+  await page.locator('[data-close="upload"]').click();
+  await expect(start).toBeFocused();
+  expect(calls.generates).toHaveLength(0);
+  await start.click();
+  await expect(page.locator('#uploadError')).toHaveText('');
+  await expect(page.locator('#generate')).toBeHidden();
+  await expect(page.locator('#changePhoto')).toBeHidden();
+  await expect(page.locator('#drop img')).toHaveCount(0);
+  await expect(page.locator('#choosePhoto')).toBeVisible();
 });
 
 test('unsupported direct upload never silently falls back to legacy photo route', async ({ page }) => {

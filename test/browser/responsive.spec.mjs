@@ -42,9 +42,11 @@ for (const [width, height] of [[320, 568], [375, 667], [390, 844], [430, 932], [
     expect(bounds.y).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(height + 1);
-    // The action must remain reachable by scrolling the dialog, even in landscape.
-    await page.locator('#generate').scrollIntoViewIfNeeded();
-    await expect(page.locator('#generate')).toBeInViewport();
+    // The photo chooser and the privacy note must remain reachable by scrolling the dialog, even in landscape.
+    await page.locator('#choosePhoto').scrollIntoViewIfNeeded();
+    await expect(page.locator('#choosePhoto')).toBeInViewport();
+    await page.locator('#upload .upload-privacy').scrollIntoViewIfNeeded();
+    await expect(page.locator('#upload .upload-privacy')).toBeInViewport();
     await page.locator('[data-close="upload"]').click();
     await page.locator('#bag').click();
     await expect(page.locator('#cart .drawer')).toBeVisible();
