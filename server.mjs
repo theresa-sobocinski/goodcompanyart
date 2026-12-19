@@ -28,6 +28,7 @@ import { handleNewsletterRequest } from './newsletter.mjs';
 import { confirmationCredential, confirmationAddress } from './order-confirmation.mjs';
 import { handleEmailScheduler } from './email-scheduler.mjs';
 import { handleAnalyticsScheduler } from './analytics-scheduler.mjs';
+import { handleSupplierStatusScheduler } from './supplier-status-scheduler.mjs';
 import { prelaunchDecision } from './prelaunch.mjs';
 import { checkoutBranding } from './checkout-branding.mjs';
 import { indexingHeaders, robotsText, sitemapText, legacySeoHead, organizationData, jsonLd, publicFallback, SITE_TITLE } from './seo.mjs';
@@ -256,6 +257,7 @@ export async function handleRequest(request, response) {
   }
   if (await handleEmailScheduler(request, response, requestUrl)) return;
   if (await handleAnalyticsScheduler(request, response, requestUrl)) return;
+  if (await handleSupplierStatusScheduler(request, response, requestUrl)) return;
   if (await handleNewsletterRequest(request, response, requestUrl, { readBody, sendJson, client: db, rateLimit })) return;
   if (await handleCommunicationsWebhook(request, response, requestUrl, { readBody, sendJson, client: db })) return;
   if (await handleEmailAssets(request, response, requestUrl, { client: db, sendJson, rateLimit })) return;
