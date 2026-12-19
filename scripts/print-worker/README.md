@@ -10,6 +10,11 @@ Runs `fulfillment.mjs` as a macOS background service so purchased artwork is ups
    `ARTELO_API_PDF_CONFIRMED` switches false until physical samples are approved.
 2. Run `zsh scripts/print-worker/install.sh`.
 
+Safe mode (installed before launch): `.env.print-worker` has no `ARTELO_API_KEY`, so the worker only
+prepares and upscales print files and never sends anything to Artelo. At launch, add the key and set
+`PRODUCTION_FULFILLMENT_ENABLED`, `ARTELO_PHYSICAL_QA_APPROVED` and `ARTELO_API_PDF_CONFIRMED` to `true`,
+then restart: `launchctl kickstart -k gui/$(id -u)/com.companionpiece.print-worker`.
+
 The service starts at login, restarts if it stops, and keeps the Mac from idle-sleeping while it runs
 (closing the lid still sleeps it). Orders placed while the Mac is off or asleep wait in the queue.
 
