@@ -4,6 +4,7 @@ import { loadServerEnvironment, verifyEnvironment, SetupError } from './setup-su
 // Production only. Creates the email and Artelo status timers on the production database, PAUSED.
 // The timer password is copied from the development database's vault inside this process, so the
 // hosted CRON_SECRET does not change and nothing secret is printed, passed as an argument or saved.
+// Vault refuses to decrypt in a read-only session, so that one select runs in a normal session.
 // Usage: DOTENV_CONFIG_PATH=.env.production.local node scripts/setup-production-schedulers.mjs --configure-production
 const DEVELOPMENT_REF = 'navlopvvtvpgbxhcdjyk';
 const SITE = 'https://thecompanionpiece.com';
@@ -38,7 +39,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (ref === DEVELOPMENT_REF) throw new SetupError('Refusing to treat the development project as production.');
     const existing = queryCli("select count(*)::integer n from vault.secrets where name='companion_email_cron_secret'", ref);
     if (existing.rows?.[0]?.n !== 0 && existing[0]?.n !== 0) throw new SetupError('Production timers already configured; nothing changed.');
-    const source = queryCli("select decrypted_secret s from vault.decrypted_secrets where name='companion_email_cron_secret'", DEVELOPMENT_REF);
+    const source = queryCli("select decrypted_secret s from vault.decrypted_secrets where name='companion_email_cron_secret'", DEVELOPMENT_REF, { readOnly: false });
     const secret = (source.rows || source)?.[0]?.s;
     if (typeof secret !== 'string') throw new SetupError('Development timer secret not found; nothing changed.');
     queryCli(schedulerSql(secret), ref, { readOnly: false });

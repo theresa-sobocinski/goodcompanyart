@@ -22,4 +22,8 @@ The service starts at login, restarts if it stops, and keeps the Mac from idle-s
 - Status: `launchctl print gui/$(id -u)/com.companionpiece.print-worker | grep state`
 - Stop and remove: `zsh scripts/print-worker/uninstall.sh`
 
+The service runs from a copy in `~/Library/Application Support/CompanionPiece/print-worker`, because macOS
+blocks background services from reading the Desktop folder. After pulling code changes or editing
+`.env.print-worker`, run `install.sh` again to refresh the copy.
+
 Do not also run the worker on another machine against the same database.
